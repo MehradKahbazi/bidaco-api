@@ -1,7 +1,9 @@
-import { Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
+import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { User } from './user.entity';
 @Entity('addresses')
+@Index(['user'])
+@Index(['user', 'isDefault'])
 export class Address extends AppBaseEntity {
   @ManyToOne(() => User, (u) => u.addresses, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'user_id' })

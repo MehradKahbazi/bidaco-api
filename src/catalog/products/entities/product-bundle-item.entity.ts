@@ -1,9 +1,10 @@
-import { Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
+import { Check, Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
 import { AppBaseEntity } from '../../../common/database/entities/app-base.entity';
 import { ProductBundle } from './product-bundle.entity';
 import { ProductVariant } from './product-variant.entity';
 
 @Entity('product_bundle_items')
+@Check('`quantity` > 0')
 export class ProductBundleItem extends AppBaseEntity {
   @ManyToOne(() => ProductBundle, (bundle) => bundle.items, {
     onDelete: 'CASCADE',

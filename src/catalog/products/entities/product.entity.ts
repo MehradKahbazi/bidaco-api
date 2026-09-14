@@ -1,5 +1,6 @@
 import {
   Column,
+  Check,
   Entity,
   Index,
   JoinColumn,
@@ -26,6 +27,8 @@ import { RecentlyViewedProduct } from '../../../recently-viewed/entities/recentl
 @Index(['slug'], { unique: true })
 @Index(['status', 'createdAt'])
 @Index(['featured', 'status'])
+@Check('`average_rating` >= 0 AND `average_rating` <= 5')
+@Check('`review_count` >= 0')
 export class Product extends AppBaseEntity {
   @Column({ length: 250 }) name: string;
   @Column({ length: 270, unique: true }) slug: string;

@@ -19,6 +19,9 @@ import { BlogComment } from './blog-comment.entity';
 import { SeoMetadata } from '../../seo/entities/seo-metadata.entity';
 @Entity('blog_posts')
 @Index(['slug'], { unique: true })
+@Index(['status', 'publishedAt'])
+@Index(['status', 'createdAt'])
+@Index(['author'])
 export class BlogPost extends AppBaseEntity {
   @Column({ length: 250 }) title: string;
   @Column({ length: 270, unique: true }) slug: string;

@@ -1,8 +1,12 @@
-import { Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
+import { Check, Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { Order } from './order.entity';
 import { ProductVariant } from '../../catalog/products/entities/product-variant.entity';
 @Entity('order_items')
+@Check('`quantity` > 0')
+@Check('`unit_price` >= 0')
+@Check('`total_price` >= 0')
+@Check('`total_price` = (`quantity` * `unit_price`)')
 export class OrderItem extends AppBaseEntity {
   @ManyToOne(() => Order, (order) => order.items, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'order_id' })

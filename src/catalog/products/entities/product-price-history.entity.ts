@@ -1,9 +1,11 @@
-import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
+import { Check, Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { AppBaseEntity } from '../../../common/database/entities/app-base.entity';
 import { ProductVariant } from './product-variant.entity';
 
 @Entity('product_price_history')
 @Index(['variant', 'createdAt'])
+@Check('`price` >= 0')
+@Check('`compare_price` IS NULL OR `compare_price` >= 0')
 export class ProductPriceHistory extends AppBaseEntity {
   @ManyToOne(() => ProductVariant, (variant) => variant.priceHistory, {
     onDelete: 'CASCADE',

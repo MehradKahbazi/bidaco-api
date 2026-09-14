@@ -3,6 +3,7 @@ import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { CatalogItem } from './catalog-item.entity';
 @Entity('catalogs')
 @Index(['slug'], { unique: true })
+@Index(['active', 'publishedAt'])
 export class Catalog extends AppBaseEntity {
   @Column({ length: 250 }) title: string;
   @Column({ length: 270, unique: true }) slug: string;

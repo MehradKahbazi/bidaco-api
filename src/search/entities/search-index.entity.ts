@@ -1,6 +1,7 @@
-import { Column, Entity, Unique } from 'typeorm';
+import { Column, Entity, Index, Unique } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 @Entity('search_index')
+@Index(['entityType', 'searchable'])
 @Unique(['entityType', 'entityId'])
 export class SearchIndex extends AppBaseEntity {
   @Column({ name: 'entity_type', length: 50 }) entityType: string;

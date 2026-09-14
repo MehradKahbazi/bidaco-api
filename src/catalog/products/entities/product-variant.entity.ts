@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   Entity,
   Index,
@@ -17,6 +18,10 @@ import { CatalogItem } from '../../../catalogs/entities/catalog-item.entity';
 import { ProductBundleItem } from './product-bundle-item.entity';
 @Entity('product_variants')
 @Index(['sku'], { unique: true })
+@Check('`price` >= 0')
+@Check('`compare_price` IS NULL OR `compare_price` >= 0')
+@Check('`min_order_quantity` > 0')
+@Check('`order_quantity_step` > 0')
 export class ProductVariant extends AppBaseEntity {
   @ManyToOne(() => Product, (p) => p.variants, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'product_id' })

@@ -1,4 +1,12 @@
-import { Column, Entity, Index, JoinColumn, ManyToOne, Unique } from 'typeorm';
+import {
+  Check,
+  Column,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  Unique,
+} from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { User } from '../../users/entities/user.entity';
 import { Product } from '../../catalog/products/entities/product.entity';
@@ -6,6 +14,7 @@ import { ReviewStatus } from '../enums/review-status.enum';
 @Entity('reviews')
 @Unique(['user', 'product'])
 @Index(['product', 'status'])
+@Check('`rating` BETWEEN 1 AND 5')
 export class Review extends AppBaseEntity {
   @ManyToOne(() => User, (user) => user.reviews, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'user_id' })

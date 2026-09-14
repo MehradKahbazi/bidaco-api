@@ -1,10 +1,11 @@
-import { Column, Entity, JoinColumn, ManyToOne, Unique } from 'typeorm';
+import { Check, Column, Entity, JoinColumn, ManyToOne, Unique } from 'typeorm';
 import { AppBaseEntity } from '../../../common/database/entities/app-base.entity';
 import { Product } from './product.entity';
 import { ProductRelationType } from '../enums/product-relation-type.enum';
 
 @Entity('product_relations')
 @Unique(['product', 'relatedProduct', 'type'])
+@Check('`product_id` <> `related_product_id`')
 export class ProductRelation extends AppBaseEntity {
   @ManyToOne(() => Product, (product) => product.relations, {
     onDelete: 'CASCADE',

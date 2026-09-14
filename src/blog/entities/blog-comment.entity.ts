@@ -1,9 +1,10 @@
-import { Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
+import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { BlogPost } from './blog-post.entity';
 import { User } from '../../users/entities/user.entity';
 import { CommentStatus } from '../enums/comment-status.enum';
 @Entity('blog_comments')
+@Index(['post', 'status'])
 export class BlogComment extends AppBaseEntity {
   @ManyToOne(() => BlogPost, (post) => post.comments, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'post_id' })

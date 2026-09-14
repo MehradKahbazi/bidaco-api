@@ -1,9 +1,10 @@
-import { Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
+import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { Order } from '../../orders/entities/order.entity';
 import { ShipmentStatus } from '../enums/shipment-status.enum';
 import { ShippingMethod } from './shipping-method.entity';
 @Entity('order_shipments')
+@Index(['order'])
 export class OrderShipment extends AppBaseEntity {
   @ManyToOne(() => Order, (order) => order.shipments, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'order_id' })

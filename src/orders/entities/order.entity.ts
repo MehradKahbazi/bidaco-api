@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   Entity,
   Index,
@@ -18,6 +19,12 @@ import { OrderShipment } from '../../shipping/entities/order-shipment.entity';
 @Index(['orderNumber'], { unique: true })
 @Index(['user', 'createdAt'])
 @Index(['status', 'createdAt'])
+@Check('`subtotal` >= 0')
+@Check('`shipping_amount` >= 0')
+@Check('`discount_amount` >= 0')
+@Check('`total_amount` >= 0')
+@Check('`discount_amount` <= (`subtotal` + `shipping_amount`)')
+@Check('`total_amount` = (`subtotal` + `shipping_amount` - `discount_amount`)')
 export class Order extends AppBaseEntity {
   @ManyToOne(() => User, (user) => user.orders, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'user_id' })

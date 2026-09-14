@@ -1,9 +1,12 @@
-import { Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
+import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { Catalog } from './catalog.entity';
 import { Product } from '../../catalog/products/entities/product.entity';
 import { ProductVariant } from '../../catalog/products/entities/product-variant.entity';
 @Entity('catalog_items')
+@Index(['catalog', 'sortOrder'])
+@Index(['product'])
+@Index(['variant'])
 export class CatalogItem extends AppBaseEntity {
   @ManyToOne(() => Catalog, (catalog) => catalog.items, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'catalog_id' })

@@ -1,9 +1,10 @@
-import { Column, Entity, OneToMany } from 'typeorm';
+import { Check, Column, Entity, OneToMany } from 'typeorm';
 import { AppBaseEntity } from '../../../common/database/entities/app-base.entity';
 import { ProductBundleType } from '../enums/product-bundle-type.enum';
 import { ProductBundleItem } from './product-bundle-item.entity';
 
 @Entity('product_bundles')
+@Check('`price` >= 0')
 export class ProductBundle extends AppBaseEntity {
   @Column({ length: 250 }) name: string;
   @Column({ length: 270, unique: true }) slug: string;
