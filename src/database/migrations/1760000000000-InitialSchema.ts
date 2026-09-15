@@ -7,7 +7,68 @@ export class InitialSchema1760000000000 implements MigrationInterface {
     await queryRunner.query(`SET FOREIGN_KEY_CHECKS = 0`);
 
     await queryRunner.query(
-      `CREATE TABLE \`users\` (\`id\` int NOT NULL AUTO_INCREMENT, \`created_at\` datetime(0) NOT NULL, \`updated_at\` datetime(0) NOT NULL, \`deleted_at\` datetime NULL, \`mobile\` varchar(30) NOT NULL, \`role\` enum('CUSTOMER','ADMIN','STAFF') NOT NULL DEFAULT 'CUSTOMER', \`status\` enum('ACTIVE','BLOCKED') NOT NULL DEFAULT 'ACTIVE', \`first_name\` varchar(100) NULL, \`last_name\` varchar(100) NULL, PRIMARY KEY (\`id\`), UNIQUE KEY \`uq_users_mobile\` (\`mobile\`), KEY \`idx_users_status\` (\`status\`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE \`users\` (
+    \`id\` int NOT NULL AUTO_INCREMENT,
+    \`created_at\` datetime(0) NOT NULL,
+    \`updated_at\` datetime(0) NOT NULL,
+    \`deleted_at\` datetime NULL,
+
+    \`mobile\` varchar(30) NULL,
+    \`email\` varchar(255) NULL,
+
+    \`role\` enum('CUSTOMER','ADMIN','STAFF') NOT NULL DEFAULT 'CUSTOMER',
+    \`status\` enum('ACTIVE','BLOCKED') NOT NULL DEFAULT 'ACTIVE',
+
+    \`first_name\` varchar(100) NULL,
+    \`last_name\` varchar(100) NULL,
+
+    PRIMARY KEY (\`id\`),
+
+    UNIQUE KEY \`uq_users_mobile\` (\`mobile\`),
+    UNIQUE KEY \`uq_users_email\` (\`email\`),
+
+    KEY \`idx_users_status\` (\`status\`)
+  )
+  ENGINE=InnoDB
+  DEFAULT CHARSET=utf8mb4
+  COLLATE=utf8mb4_unicode_ci`,
+    );
+
+    await queryRunner.query(
+      `CREATE TABLE \`auth_accounts\` (
+    \`id\` int NOT NULL AUTO_INCREMENT,
+    \`created_at\` datetime(0) NOT NULL,
+    \`updated_at\` datetime(0) NOT NULL,
+    \`deleted_at\` datetime NULL,
+
+    \`user_id\` int NOT NULL,
+
+    \`provider\` enum('PASSWORD','GOOGLE') NOT NULL,
+
+    \`provider_account_id\` varchar(255) NULL,
+
+    \`password_hash\` varchar(255) NULL,
+
+    PRIMARY KEY (\`id\`),
+
+    UNIQUE KEY \`uq_auth_accounts_user_provider\`
+      (\`user_id\`, \`provider\`),
+
+    UNIQUE KEY \`uq_auth_accounts_provider_account\`
+      (\`provider\`, \`provider_account_id\`),
+
+    KEY \`idx_auth_accounts_user\`
+      (\`user_id\`),
+
+    CONSTRAINT \`fk_auth_accounts_user\`
+      FOREIGN KEY (\`user_id\`)
+      REFERENCES \`users\` (\`id\`)
+      ON DELETE CASCADE
+      ON UPDATE NO ACTION
+  )
+  ENGINE=InnoDB
+  DEFAULT CHARSET=utf8mb4
+  COLLATE=utf8mb4_unicode_ci`,
     );
     await queryRunner.query(
       `CREATE TABLE \`addresses\` (\`id\` int NOT NULL AUTO_INCREMENT, \`created_at\` datetime(0) NOT NULL, \`updated_at\` datetime(0) NOT NULL, \`deleted_at\` datetime NULL, \`user_id\` int NOT NULL, \`title\` varchar(100) NULL, \`receiver_name\` varchar(200) NOT NULL, \`mobile\` varchar(30) NOT NULL, \`province\` varchar(100) NOT NULL, \`city\` varchar(100) NOT NULL, \`postal_code\` varchar(30) NOT NULL, \`address\` text NOT NULL, \`is_default\` tinyint NOT NULL DEFAULT 0, PRIMARY KEY (\`id\`), KEY \`idx_addresses_user\` (\`user_id\`), KEY \`idx_addresses_user_default\` (\`user_id\`,\`is_default\`), CONSTRAINT \`fk_addresses_user\` FOREIGN KEY (\`user_id\`) REFERENCES \`users\` (\`id\`) ON DELETE CASCADE ON UPDATE NO ACTION) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -574,6 +635,7 @@ export class InitialSchema1760000000000 implements MigrationInterface {
       'media',
       'attributes',
       'brands',
+      'auth_accounts',
       'otp_requests',
       'addresses',
       'users',

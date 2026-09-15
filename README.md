@@ -96,3 +96,610 @@ Nest is an MIT-licensed open source project. It can grow thanks to the sponsors 
 ## License
 
 Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+
+# E-commerce Backend Architecture
+
+## Stack
+
+- NestJS
+- TypeScript
+- TypeORM
+- MySQL
+- JWT
+- Argon2
+- Passport
+- Google OAuth
+- OTP authentication
+
+---
+
+# Architecture Overview
+
+The application follows a modular, stateless REST API architecture.
+
+```text
+Client
+  │
+  ▼
+CORS
+  │
+  ▼
+API Prefix
+/api
+  │
+  ▼
+API Version
+/v1
+  │
+  ▼
+ValidationPipe
+  │
+  ▼
+Global JWT Guard
+  │
+  ├────────────── Public ──────────────┐
+  │                                    │
+  ▼                                    ▼
+Authenticated                       Controller
+  │                                    │
+  ▼                                    ▼
+RolesGuard                           Service
+  │                                    │
+  └───────────────► Controller ◄───────┘
+                       │
+                       ▼
+                    TypeORM
+                       │
+                       ▼
+                    MySQL
+                       │
+                       ▼
+                  Response
+                       │
+                       ▼
+             ResponseInterceptor
+```
+
+---
+
+# Request Lifecycle
+
+Every HTTP request follows this general lifecycle:
+
+```text
+Request
+  ↓
+CORS
+  ↓
+API Prefix
+  ↓
+API Versioning
+  ↓
+ValidationPipe
+  ↓
+Global JWT Guard
+  ↓
+RolesGuard
+  ↓
+Controller
+  ↓
+Service
+  ↓
+Repository / TypeORM
+  ↓
+MySQL
+  ↓
+Service
+  ↓
+Controller
+  ↓
+ResponseInterceptor
+  ↓
+Standard API Response
+```
+
+Exceptions follow a separate global path:
+
+```text
+Exception
+   ↓
+Global Exception Filter
+   ↓
+Standard Error Response
+   ↓
+requestId
+```
+
+---
+
+# Authentication Architecture
+
+Authentication is stateless and JWT-based.
+
+A user may authenticate through multiple methods while remaining associated with a single `users` record.
+
+Supported methods:
+
+1. Mobile OTP
+2. Password
+3. Google OAuth
+
+```text
+                         ┌──────────────┐
+                         │     USER     │
+                         │   users.id   │
+                         └──────┬───────┘
+                                │
+              ┌─────────────────┼─────────────────┐
+              │                 │                 │
+              ▼                 ▼                 ▼
+        AuthAccount         AuthAccount        OTP Request
+         PASSWORD            GOOGLE            mobile based
+              │                 │                 │
+              └─────────────────┼─────────────────┘
+                                ▼
+                         JWT Access Token
+```
+
+## Password Authentication
+
+Password authentication is intended as a traditional authentication option.
+
+The user can authenticate using:
+
+```text
+mobile + password
+```
+
+and the architecture can also support:
+
+```text
+email + password
+```
+
+if enabled by the authentication service.
+
+Passwords are never stored as plaintext.
+
+They are hashed using Argon2.
+
+```text
+Password
+   ↓
+Argon2
+   ↓
+password_hash
+```
+
+The password hash is stored in:
+
+```text
+auth_accounts.password_hash
+```
+
+with:
+
+```text
+provider = PASSWORD
+```
+
+For password accounts:
+
+```text
+provider_account_id = NULL
+```
+
+---
+
+# OTP Authentication
+
+OTP is primarily intended for mobile-based customer authentication.
+
+Typical flow:
+
+```text
+POST /api/v1/auth/otp/request
+        ↓
+Generate OTP
+        ↓
+Hash OTP
+        ↓
+Store in otp_requests
+        ↓
+Send OTP
+        ↓
+POST /api/v1/auth/otp/verify
+        ↓
+Verify OTP
+        ↓
+Find or create User
+        ↓
+Issue JWT
+```
+
+OTP requests are stored separately because OTP is a temporary authentication mechanism rather than a persistent authentication provider.
+
+---
+
+# Google Authentication
+
+Google authentication is implemented through Google OAuth.
+
+The Google account is identified by Google's stable provider account identifier.
+
+```text
+Google OAuth
+     ↓
+Google identity
+     ↓
+provider_account_id
+     ↓
+auth_accounts
+     ↓
+users
+     ↓
+JWT
+```
+
+Google users do not need to have a password.
+
+A Google-only account may therefore contain:
+
+```text
+users
+├── email
+├── mobile = NULL
+└── ...
+
+auth_accounts
+├── provider = GOOGLE
+├── provider_account_id = Google subject
+└── password_hash = NULL
+```
+
+---
+
+# Account Linking
+
+Different authentication methods must not automatically create duplicate users when a secure match can be established.
+
+Example:
+
+```text
+Existing user
+mobile = 0912...
+email = user@example.com
+       │
+       │
+       ▼
+Google login
+       │
+       ▼
+verified Google identity
+       │
+       ▼
+existing user
+       │
+       ▼
+add GOOGLE auth account
+```
+
+The result is one user with multiple authentication methods:
+
+```text
+User
+ ├── OTP
+ ├── PASSWORD
+ └── GOOGLE
+```
+
+Account linking must require a secure identity verification step when an existing account is involved.
+
+---
+
+# Authentication Data Model
+
+## users
+
+Represents the application's actual user.
+
+Important fields:
+
+```text
+id
+mobile
+email
+role
+status
+first_name
+last_name
+```
+
+Both `mobile` and `email` may be nullable because different authentication methods may provide different identity information.
+
+---
+
+## auth_accounts
+
+Represents a persistent authentication provider attached to a user.
+
+```text
+auth_accounts
+├── id
+├── user_id
+├── provider
+├── provider_account_id
+├── password_hash
+├── created_at
+├── updated_at
+└── deleted_at
+```
+
+Supported providers:
+
+```text
+PASSWORD
+GOOGLE
+```
+
+Constraints:
+
+```text
+(user_id, provider) UNIQUE
+
+(provider, provider_account_id) UNIQUE
+```
+
+---
+
+# ERD
+
+```mermaid
+erDiagram
+
+    USERS ||--o{ AUTH_ACCOUNTS : has
+    USERS ||--o{ OTP_REQUESTS : requests
+    USERS ||--o{ ADDRESSES : has
+
+    USERS ||--o| CARTS : owns
+    CARTS ||--o{ CART_ITEMS : contains
+
+    USERS ||--o{ WISHLIST_ITEMS : has
+    USERS ||--o{ RECENTLY_VIEWED_PRODUCTS : views
+
+    BRANDS ||--o{ PRODUCTS : owns
+    CATEGORIES ||--o{ PRODUCTS : classifies
+
+    PRODUCTS ||--o{ PRODUCT_VARIANTS : has
+    PRODUCTS ||--o{ PRODUCT_MEDIA : has
+    PRODUCTS ||--o{ PRODUCT_SPECIFICATIONS : has
+    PRODUCTS ||--o{ PRODUCT_PRICE_HISTORY : tracks
+    PRODUCTS ||--o{ PRODUCT_RELATIONS : relates
+
+    PRODUCT_VARIANTS ||--o{ VARIANT_ATTRIBUTE_VALUES : has
+    PRODUCT_VARIANTS ||--o{ CART_ITEMS : added
+
+    USERS ||--o{ ORDERS : places
+    ORDERS ||--o{ ORDER_ITEMS : contains
+    ORDERS ||--|| ORDER_SHIPPING_ADDRESSES : has
+
+    ORDERS ||--o{ PAYMENTS : has
+    PAYMENTS ||--o{ PAYMENT_TRANSACTIONS : records
+    ORDERS ||--o{ ORDER_SHIPMENTS : ships
+
+    PRODUCTS ||--o{ REVIEWS : receives
+    USERS ||--o{ REVIEWS : writes
+
+    CATALOGS ||--o{ CATALOG_ITEMS : contains
+    PRODUCTS ||--o{ CATALOG_ITEMS : included
+
+    BLOG_CATEGORIES ||--o{ BLOG_POST_CATEGORIES : contains
+    BLOG_POSTS ||--o{ BLOG_POST_CATEGORIES : categorized
+
+    BLOG_TAGS ||--o{ BLOG_POST_TAGS : tagged
+    BLOG_POSTS ||--o{ BLOG_POST_TAGS : has
+
+    BLOG_POSTS ||--o{ BLOG_POST_MEDIA : has
+    BLOG_POSTS ||--o{ BLOG_COMMENTS : receives
+
+    USERS ||--o{ BLOG_COMMENTS : writes
+```
+
+---
+
+# Authentication Data Flow
+
+## Registration with OTP
+
+```mermaid
+sequenceDiagram
+
+    Client->>API: Request OTP
+    API->>OTP Service: Generate OTP
+    OTP Service->>OTP Service: Hash OTP
+    OTP Service->>DB: Store OTP request
+    OTP Service-->>Client: OTP sent
+
+    Client->>API: Verify OTP
+    API->>DB: Verify OTP
+    API->>DB: Find user by mobile
+
+    alt User does not exist
+        API->>DB: Create User
+    end
+
+    API->>API: Create JWT
+    API-->>Client: Access Token
+```
+
+---
+
+## Password Login
+
+```mermaid
+sequenceDiagram
+
+    Client->>API: Login with mobile/email + password
+    API->>DB: Find User
+    API->>DB: Find PASSWORD auth account
+    API->>API: Verify Argon2 hash
+    API->>API: Create JWT
+    API-->>Client: Access Token
+```
+
+---
+
+## Google Login
+
+```mermaid
+sequenceDiagram
+
+    Client->>Google: OAuth
+    Google-->>Client: Authorization result
+    Client->>API: Google authentication
+    API->>Google: Verify identity
+    Google-->>API: Verified identity
+
+    API->>DB: Find GOOGLE auth account
+
+    alt Existing Google account
+        API->>API: Load User
+    else Existing matching user
+        API->>DB: Link Google account
+    else New user
+        API->>DB: Create User
+        API->>DB: Create GOOGLE auth account
+    end
+
+    API->>API: Create JWT
+    API-->>Client: Access Token
+```
+
+---
+
+# API Response Standard
+
+## Success
+
+```json
+{
+  "success": true,
+  "data": {},
+  "meta": null
+}
+```
+
+## Paginated
+
+```json
+{
+  "success": true,
+  "data": [],
+  "meta": {
+    "page": 1,
+    "limit": 20,
+    "total": 153,
+    "totalPages": 8
+  }
+}
+```
+
+## Error
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Validation failed",
+    "details": [
+      {
+        "field": "mobile",
+        "message": "mobile must be a valid mobile number"
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "..."
+  }
+}
+```
+
+---
+
+# Security Principles
+
+- Authentication is stateless.
+- JWT access tokens are used for authenticated API requests.
+- Passwords are hashed using Argon2.
+- OTP codes are stored hashed.
+- OTP requests expire.
+- OTP attempts are limited.
+- Google identity is verified server-side.
+- Authentication providers are linked to a single application user.
+- Sensitive authentication data is never returned through normal API responses.
+- Role-based authorization is handled separately from authentication.
+- Public endpoints explicitly use the `@Public()` decorator.
+
+---
+
+# Core Modules
+
+The backend is organized into modular domains.
+
+```text
+src/
+├── auth/
+├── users/
+├── addresses/
+├── products/
+├── categories/
+├── brands/
+├── attributes/
+├── carts/
+├── wishlist/
+├── orders/
+├── payments/
+├── shipping/
+├── inventory/
+├── coupons/
+├── catalogs/
+├── pages/
+├── blog/
+├── reviews/
+├── search/
+├── seo/
+├── health/
+├── common/
+├── database/
+└── security/
+```
+
+Authentication infrastructure is centralized in `auth`, while password/OTP hashing and reusable security functionality belongs to `security`.
+
+---
+
+# Health Check
+
+The public health endpoint is:
+
+```text
+GET /api/v1/health
+```
+
+It verifies application availability and database connectivity.
+
+Successful response:
+
+```json
+{
+  "success": true,
+  "data": {
+    "status": "ok",
+    "database": "up"
+  },
+  "meta": null
+}
+```
+
+A database failure returns HTTP `503 Service Unavailable`.

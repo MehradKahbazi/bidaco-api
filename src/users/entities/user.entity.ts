@@ -9,11 +9,25 @@ import { Review } from '../../reviews/entities/review.entity';
 import { BlogPost } from '../../blog/entities/blog-post.entity';
 import { WishlistItem } from '../../wishlist/entities/wishlist-item.entity';
 import { RecentlyViewedProduct } from '../../recently-viewed/entities/recently-viewed-product.entity';
+import { AuthAccount } from '../../auth/entities/auth-account.entity';
 @Entity('users')
 @Index(['mobile'], { unique: true })
 @Index(['status'])
 export class User extends AppBaseEntity {
-  @Column({ length: 30, unique: true }) mobile: string;
+  @Column({
+    type: 'varchar',
+    length: 30,
+    nullable: true,
+    unique: true,
+  })
+  mobile: string | null;
+  @Column({
+    type: 'varchar',
+    length: 255,
+    nullable: true,
+    unique: true,
+  })
+  email: string | null;
   @Column({ type: 'enum', enum: UserRole, default: UserRole.CUSTOMER })
   role: UserRole;
   @Column({ type: 'enum', enum: UserStatus, default: UserStatus.ACTIVE })
@@ -22,6 +36,9 @@ export class User extends AppBaseEntity {
   firstName: string | null;
   @Column({ name: 'last_name', type: 'varchar', length: 100, nullable: true })
   lastName: string | null;
+
+  @OneToMany(() => AuthAccount, (authAccount) => authAccount.user)
+  authAccounts: AuthAccount[];
   @OneToMany(() => Address, (a) => a.user) addresses: Address[];
   @OneToMany(() => Order, (o) => o.user) orders: Order[];
   @OneToMany(() => Review, (r) => r.user) reviews: Review[];
