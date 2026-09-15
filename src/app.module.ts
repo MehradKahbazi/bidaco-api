@@ -1,25 +1,50 @@
 import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
+
+import configuration from './config/configuration';
+import { envValidationSchema } from './config/env.validators';
+import { databaseConfig } from './config/database.config';
+import { DatabaseModule } from './common/database/database.module';
+import { SecurityModule } from './security/security.module';
+import { AuthModule } from './auth/auth.module';
+import { APP_GUARD } from '@nestjs/core';
+
+import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
+import { RolesGuard } from './common/guards/roles.guard';
+import { HealthModule } from './health/health.module';
 
 @Module({
   imports: [
-    TypeOrmModule.forRoot({
-      type: 'mysql',
-      host: process.env.DB_HOST ?? 'localhost',
-      port: Number(process.env.DB_PORT ?? 3306),
-      username: process.env.DB_USERNAME ?? 'root',
-      password: process.env.DB_PASSWORD ?? '',
-      database: process.env.DB_DATABASE ?? 'bidaco',
-      charset: 'utf8mb4',
-      timezone: 'Z',
-      entities: [__dirname + '/**/*.entity{.ts,.js}'],
-      migrations: [__dirname + '/database/migrations/*{.ts,.js}'],
-      synchronize: false,
+    ConfigModule.forRoot({
+      isGlobal: true,
+
+      cache: true,
+
+      expandVariables: true,
+
+      load: [configuration],
+
+      validationSchema: envValidationSchema,
     }),
+
+    TypeOrmModule.forRoot(databaseConfig()),
+    DatabaseModule,
+    SecurityModule,
+    AuthModule,
+    HealthModule,
+    // Business modules will be added here.
   ],
-  controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    {
+      provide: APP_GUARD,
+      useClass: JwtAuthGuard,
+    },
+
+    {
+      provide: APP_GUARD,
+      useClass: RolesGuard,
+    },
+  ],
 })
 export class AppModule {}
