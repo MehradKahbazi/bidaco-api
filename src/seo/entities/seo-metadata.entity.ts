@@ -1,8 +1,8 @@
 import { Column, Entity, OneToOne, Unique } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { SeoEntityType } from '../enums/seo-entity-type.enum';
-import { Product } from '../../catalog/products/entities/product.entity';
-import { Category } from '../../catalog/categories/entities/category.entity';
+import { Product } from '../../products/entities/product.entity';
+import { Category } from '../../categories/entities/category.entity';
 import { BlogPost } from '../../blog/entities/blog-post.entity';
 import { BlogCategory } from '../../blog/entities/blog-category.entity';
 import { Page } from '../../pages/entities/page.entity';

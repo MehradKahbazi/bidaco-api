@@ -12,6 +12,13 @@ import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
 
+/**
+ * Creates and configures the NestJS HTTP application.
+ *
+ * Global validation, error formatting, response envelopes, URI versioning,
+ * CORS, optional Swagger, and graceful shutdown are wired here so feature
+ * modules can remain focused on application behavior.
+ */
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 

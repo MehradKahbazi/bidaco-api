@@ -7,4 +7,7 @@ import { TransactionService } from './transaction.service';
   providers: [TransactionService],
   exports: [TransactionService],
 })
+/**
+ * Exposes database infrastructure globally, including transaction support.
+ */
 export class DatabaseModule {}

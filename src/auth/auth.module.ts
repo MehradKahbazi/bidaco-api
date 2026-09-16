@@ -4,6 +4,14 @@ import { PassportModule } from '@nestjs/passport';
 import { JwtModule, JwtModuleOptions } from '@nestjs/jwt';
 
 import { JwtStrategy } from './strategies/jwt.strategy';
+import { AuthService } from './auth.service';
+import { AuthController } from './auth.controller';
+import { GoogleAuthProvider } from './providers/google-auth.provider';
+import { OtpService } from './otp.service';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { User } from '../users/entities';
+import { AuthAccount } from './entities/auth-account.entity';
+import { OtpRequest } from './entities';
 
 type JwtExpiresIn = `${number}${'s' | 'm' | 'h' | 'd' | 'w' | 'y'}`;
 
@@ -32,10 +40,19 @@ type JwtExpiresIn = `${number}${'s' | 'm' | 'h' | 'd' | 'w' | 'y'}`;
         };
       },
     }),
+    TypeOrmModule.forFeature([User, AuthAccount, OtpRequest]),
   ],
 
-  providers: [JwtStrategy],
+  providers: [JwtStrategy, AuthService, GoogleAuthProvider, OtpService],
 
   exports: [PassportModule, JwtModule],
+
+  controllers: [AuthController],
 })
+/**
+ * Provides password, OTP, Google, and JWT authentication infrastructure.
+ *
+ * JWT signing options are resolved from the application configuration and
+ * authentication persistence is scoped to the user and account entities.
+ */
 export class AuthModule {}

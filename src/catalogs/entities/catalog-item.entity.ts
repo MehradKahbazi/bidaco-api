@@ -1,8 +1,8 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { Catalog } from './catalog.entity';
-import { Product } from '../../catalog/products/entities/product.entity';
-import { ProductVariant } from '../../catalog/products/entities/product-variant.entity';
+import { Product } from '../../products/entities/product.entity';
+import { ProductVariant } from '../../products/entities/product-variant.entity';
 @Entity('catalog_items')
 @Index(['catalog', 'sortOrder'])
 @Index(['product'])

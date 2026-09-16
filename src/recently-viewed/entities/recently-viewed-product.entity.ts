@@ -1,7 +1,7 @@
 import { Entity, Index, JoinColumn, ManyToOne, Unique } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { User } from '../../users/entities/user.entity';
-import { Product } from '../../catalog/products/entities/product.entity';
+import { Product } from '../../products/entities/product.entity';
 @Entity('recently_viewed_products')
 @Unique(['user', 'product'])
 @Index(['user', 'createdAt'])

@@ -6,4 +6,7 @@ import { HealthService } from './health.service';
   controllers: [HealthController],
   providers: [HealthService]
 })
+/**
+ * Groups the public health endpoint and its database connectivity check.
+ */
 export class HealthModule {}

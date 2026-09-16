@@ -25,6 +25,12 @@ const ERROR_CODE_BY_STATUS: Record<number, string> = {
 };
 
 @Catch()
+/**
+ * Converts thrown exceptions into the API's stable error envelope.
+ *
+ * Preserves a supplied request ID when present and creates one for requests
+ * that do not provide it, allowing failures to be correlated with logs.
+ */
 export class HttpExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();

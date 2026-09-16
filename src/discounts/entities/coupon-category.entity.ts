@@ -1,5 +1,5 @@
 import { Entity, JoinColumn, ManyToOne, PrimaryColumn } from 'typeorm';
-import { Category } from '../../catalog/categories/entities/category.entity';
+import { Category } from '../../categories/entities/category.entity';
 import { Coupon } from './coupon.entity';
 
 @Entity('coupon_categories')

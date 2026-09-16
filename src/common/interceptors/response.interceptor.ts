@@ -8,6 +8,11 @@ import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 
 @Injectable()
+/**
+ * Wraps unformatted successful handler results in the common API envelope.
+ *
+ * Responses that already expose a `success` property pass through unchanged.
+ */
 export class ResponseInterceptor implements NestInterceptor {
   intercept(
     _context: ExecutionContext,

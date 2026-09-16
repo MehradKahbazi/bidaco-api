@@ -10,9 +10,16 @@ import { Reflector } from '@nestjs/core';
 export const ROLES_KEY = 'roles';
 
 @Injectable()
+/**
+ * Enforces role metadata after authentication has populated the request user.
+ */
 export class RolesGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
 
+  /**
+   * Allows unannotated routes and rejects authenticated users without a
+   * required role.
+   */
   canActivate(context: ExecutionContext): boolean {
     const requiredRoles = this.reflector.getAllAndOverride<string[]>(
       ROLES_KEY,

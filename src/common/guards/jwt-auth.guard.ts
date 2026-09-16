@@ -7,6 +7,12 @@ import { AuthGuard } from '@nestjs/passport';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 
 @Injectable()
+/**
+ * Protects routes that require an authenticated user.
+ *
+ * Public metadata is checked before delegating token extraction and
+ * validation to the configured Passport JWT strategy.
+ */
 export class JwtAuthGuard extends AuthGuard('jwt') {
   constructor(private readonly reflector: Reflector) {
     super();

@@ -5,6 +5,12 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
+/**
+ * Shared persistence fields inherited by application entities.
+ *
+ * The soft-delete timestamp allows repositories to retain records while
+ * excluding deleted rows through TypeORM's normal entity behavior.
+ */
 export abstract class AppBaseEntity {
   @PrimaryGeneratedColumn()
   id: number;

@@ -13,6 +13,9 @@ import { AuthAccount } from '../../auth/entities/auth-account.entity';
 @Entity('users')
 @Index(['mobile'], { unique: true })
 @Index(['status'])
+/**
+ * Represents a registered application user and their domain relationships.
+ */
 export class User extends AppBaseEntity {
   @Column({
     type: 'varchar',

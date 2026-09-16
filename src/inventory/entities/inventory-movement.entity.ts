@@ -1,40 +1,84 @@
-import { Check, Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
-import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
-import { InventoryMovementType } from '../enums/inventory-movement-type.enum';
-import { ProductVariant } from '../../catalog/products/entities/product-variant.entity';
+import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
+
+import { AppBaseEntity } from '../../common/database/entities';
+import { ProductVariant } from '../../products/entities/product-variant.entity';
 import { Warehouse } from './warehouse.entity';
 
+export enum InventoryMovementType {
+  IN = 'IN',
+  OUT = 'OUT',
+  ADJUSTMENT = 'ADJUSTMENT',
+  RESERVE = 'RESERVE',
+  RELEASE = 'RELEASE',
+}
+
 @Entity('inventory_movements')
-@Index(['variant', 'createdAt'])
-@Index(['warehouse', 'createdAt'])
-@Check('`quantity` > 0')
-@Check('`before_quantity` >= 0')
-@Check('`after_quantity` >= 0')
+@Index('idx_inventory_movements_variant', ['variantId'])
+@Index('idx_inventory_movements_warehouse', ['warehouseId'])
+@Index('idx_inventory_movements_created_at', ['createdAt'])
+@Index('idx_inventory_movements_variant_warehouse', [
+  'variantId',
+  'warehouseId',
+])
 export class InventoryMovement extends AppBaseEntity {
-  @ManyToOne(() => ProductVariant, (variant) => variant.stocks, {
+  @Column({
+    name: 'variant_id',
+    type: 'int',
+  })
+  variantId: number;
+
+  @ManyToOne(() => ProductVariant, (variant) => variant.movements, {
     onDelete: 'RESTRICT',
   })
-  @JoinColumn({ name: 'variant_id' })
+  @JoinColumn({
+    name: 'variant_id',
+  })
   variant: ProductVariant;
+
+  @Column({
+    name: 'warehouse_id',
+    type: 'int',
+  })
+  warehouseId: number;
+
   @ManyToOne(() => Warehouse, (warehouse) => warehouse.movements, {
     onDelete: 'RESTRICT',
   })
-  @JoinColumn({ name: 'warehouse_id' })
+  @JoinColumn({
+    name: 'warehouse_id',
+  })
   warehouse: Warehouse;
-  @Column({ type: 'enum', enum: InventoryMovementType })
+
+  @Column({
+    type: 'enum',
+    enum: InventoryMovementType,
+  })
   type: InventoryMovementType;
-  @Column() quantity: number;
-  @Column({ name: 'before_quantity' }) beforeQuantity: number;
-  @Column({ name: 'after_quantity' }) afterQuantity: number;
+
+  @Column({
+    type: 'int',
+  })
+  quantity: number;
+
   @Column({
     name: 'reference_type',
     type: 'varchar',
-    length: 100,
+    length: 50,
     nullable: true,
   })
   referenceType: string | null;
-  @Column({ name: 'reference_id', type: 'int', nullable: true }) referenceId:
-    number | null;
-  @Column({ type: 'varchar', length: 255, nullable: true }) reason:
-    string | null;
+
+  @Column({
+    name: 'reference_id',
+    type: 'int',
+    nullable: true,
+  })
+  referenceId: number | null;
+
+  @Column({
+    type: 'varchar',
+    length: 500,
+    nullable: true,
+  })
+  note: string | null;
 }

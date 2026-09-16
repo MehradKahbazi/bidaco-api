@@ -1,5 +1,11 @@
 import Joi from 'joi';
 
+/**
+ * Validates the environment variables required to start the application.
+ *
+ * Defaults are applied for optional operational settings while credentials
+ * and external service identifiers remain required.
+ */
 export const envValidationSchema = Joi.object({
   NODE_ENV: Joi.string()
     .valid('development', 'test', 'production')
@@ -34,4 +40,6 @@ export const envValidationSchema = Joi.object({
   SWAGGER_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
 
   SWAGGER_PATH: Joi.string().default('docs'),
+
+  GOOGLE_CLIENT_ID: Joi.string().required(),
 });

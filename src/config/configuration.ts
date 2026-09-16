@@ -1,3 +1,7 @@
+/**
+ * Builds the typed configuration namespace consumed by Nest configuration
+ * and infrastructure factories.
+ */
 export default () => ({
   nodeEnv: process.env.NODE_ENV ?? 'development',
 
@@ -30,5 +34,8 @@ export default () => ({
   swagger: {
     enabled: process.env.SWAGGER_ENABLED === 'true',
     path: process.env.SWAGGER_PATH ?? 'docs',
+  },
+  google: {
+    clientId: process.env.GOOGLE_CLIENT_ID,
   },
 });

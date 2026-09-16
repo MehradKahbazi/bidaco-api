@@ -1,8 +1,11 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 
-import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
+import { AppBaseEntity } from '../../common/database/entities';
 import { User } from '../../users/entities/user.entity';
 
+/**
+ * Authentication account linked to a user for a specific provider.
+ */
 export enum AuthProvider {
   PASSWORD = 'PASSWORD',
   GOOGLE = 'GOOGLE',
@@ -15,6 +18,12 @@ export enum AuthProvider {
 @Index('uq_auth_accounts_provider_account', ['provider', 'providerAccountId'], {
   unique: true,
 })
+/**
+ * Stores provider-specific identity data without mixing it into the user row.
+ *
+ * Password credentials are represented by a hash; external providers use
+ * their provider account identifier instead.
+ */
 export class AuthAccount extends AppBaseEntity {
   @Column({
     name: 'user_id',
