@@ -8,6 +8,9 @@ import { BlogCategory } from '../../blog/entities/blog-category.entity';
 import { Page } from '../../pages/entities/page.entity';
 @Entity('seo_metadata')
 @Unique(['entityType', 'entityId'])
+/**
+ * Stores search-engine and social metadata associated with a content entity.
+ */
 export class SeoMetadata extends AppBaseEntity {
   @Column({ name: 'entity_type', type: 'enum', enum: SeoEntityType })
   entityType: SeoEntityType;

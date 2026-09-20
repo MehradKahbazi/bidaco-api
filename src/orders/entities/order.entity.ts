@@ -25,6 +25,10 @@ import { OrderShipment } from '../../shipping/entities/order-shipment.entity';
 @Check('`total_amount` >= 0')
 @Check('`discount_amount` <= (`subtotal` + `shipping_amount`)')
 @Check('`total_amount` = (`subtotal` + `shipping_amount` - `discount_amount`)')
+/**
+ * Represents a customer's order, totals, fulfillment state, and related
+ * payment and shipment records.
+ */
 export class Order extends AppBaseEntity {
   @ManyToOne(() => User, (user) => user.orders, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'user_id' })

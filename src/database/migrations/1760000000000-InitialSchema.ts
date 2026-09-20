@@ -1,5 +1,8 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
+/**
+ * Creates the initial relational schema for the commerce application.
+ */
 export class InitialSchema1760000000000 implements MigrationInterface {
   name = 'InitialSchema1760000000000';
 

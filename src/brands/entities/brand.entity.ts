@@ -4,6 +4,9 @@ import { Product } from '../../products/entities/product.entity';
 @Entity('brands')
 @Index(['slug'], { unique: true })
 @Index(['active'])
+/**
+ * Represents a product brand and its catalog relationships.
+ */
 export class Brand extends AppBaseEntity {
   @Column({ length: 200 }) name: string;
   @Column({ length: 220, unique: true }) slug: string;

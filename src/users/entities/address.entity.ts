@@ -4,6 +4,9 @@ import { User } from './user.entity';
 @Entity('addresses')
 @Index(['user'])
 @Index(['user', 'isDefault'])
+/**
+ * Represents a saved delivery address belonging to a user.
+ */
 export class Address extends AppBaseEntity {
   @ManyToOne(() => User, (u) => u.addresses, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'user_id' })

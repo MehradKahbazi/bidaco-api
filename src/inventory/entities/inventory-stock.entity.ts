@@ -8,6 +8,9 @@ import { Warehouse } from './warehouse.entity';
 @Check('`quantity` >= 0')
 @Check('`reserved_quantity` >= 0')
 @Check('`reserved_quantity` <= `quantity`')
+/**
+ * Represents the current stock level of a product variant in a warehouse.
+ */
 export class InventoryStock extends AppBaseEntity {
   @ManyToOne(() => ProductVariant, (variant) => variant.stocks, {
     onDelete: 'RESTRICT',

@@ -5,6 +5,9 @@ import { Product } from '../../products/entities/product.entity';
 @Entity('recently_viewed_products')
 @Unique(['user', 'product'])
 @Index(['user', 'createdAt'])
+/**
+ * Records a product viewed by a user for recent-history retrieval.
+ */
 export class RecentlyViewedProduct extends AppBaseEntity {
   @ManyToOne(() => User, (user) => user.recentlyViewedProducts, {
     onDelete: 'CASCADE',

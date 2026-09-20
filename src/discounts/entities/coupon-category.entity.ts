@@ -3,6 +3,9 @@ import { Category } from '../../categories/entities/category.entity';
 import { Coupon } from './coupon.entity';
 
 @Entity('coupon_categories')
+/**
+ * Links a coupon to a category whose products are eligible for the discount.
+ */
 export class CouponCategory {
   @PrimaryColumn({ name: 'coupon_id' }) couponId: number;
   @PrimaryColumn({ name: 'category_id' }) categoryId: number;

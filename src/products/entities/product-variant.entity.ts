@@ -26,6 +26,9 @@ import { InventoryMovement } from '../../inventory/entities/inventory-movement.e
   unique: true,
 })
 @Index('idx_product_variants_product', ['productId'])
+/**
+ * Represents a purchasable product variant with SKU and inventory identity.
+ */
 export class ProductVariant extends AppBaseEntity {
   @Column({
     name: 'product_id',

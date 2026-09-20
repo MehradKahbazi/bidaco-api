@@ -4,6 +4,9 @@ import { AppBaseEntity } from '../../common/database/entities';
 import { ProductVariant } from '../../products/entities/product-variant.entity';
 import { Warehouse } from './warehouse.entity';
 
+/**
+ * Direction or reason represented by an inventory movement.
+ */
 export enum InventoryMovementType {
   IN = 'IN',
   OUT = 'OUT',
@@ -20,6 +23,9 @@ export enum InventoryMovementType {
   'variantId',
   'warehouseId',
 ])
+/**
+ * Records a stock quantity change for an inventory item.
+ */
 export class InventoryMovement extends AppBaseEntity {
   @Column({
     name: 'variant_id',

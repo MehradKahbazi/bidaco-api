@@ -5,6 +5,9 @@ import { ProductBundleItem } from './product-bundle-item.entity';
 
 @Entity('product_bundles')
 @Check('`price` >= 0')
+/**
+ * Represents a bundle definition composed of product variants.
+ */
 export class ProductBundle extends AppBaseEntity {
   @Column({ length: 250 }) name: string;
   @Column({ length: 270, unique: true }) slug: string;

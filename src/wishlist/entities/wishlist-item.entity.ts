@@ -4,6 +4,9 @@ import { User } from '../../users/entities/user.entity';
 import { Product } from '../../products/entities/product.entity';
 @Entity('wishlist_items')
 @Unique(['user', 'product'])
+/**
+ * Represents a product saved by a user for later consideration.
+ */
 export class WishlistItem extends AppBaseEntity {
   @ManyToOne(() => User, (user) => user.wishlistItems, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'user_id' })

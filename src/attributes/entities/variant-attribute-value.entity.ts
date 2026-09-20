@@ -5,6 +5,9 @@ import { AttributeValue } from './attribute-value.entity';
 
 @Entity('variant_attribute_values')
 @Unique(['variant', 'attributeValue'])
+/**
+ * Associates a product variant with an attribute value.
+ */
 export class VariantAttributeValue extends AppBaseEntity {
   @ManyToOne(() => ProductVariant, (variant) => variant.attributeValues, {
     onDelete: 'CASCADE',

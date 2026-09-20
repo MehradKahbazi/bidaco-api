@@ -7,6 +7,9 @@ import { ProductVariant } from '../../products/entities/product-variant.entity';
 @Index(['catalog', 'sortOrder'])
 @Index(['product'])
 @Index(['variant'])
+/**
+ * Links a product to a catalog at a defined display position.
+ */
 export class CatalogItem extends AppBaseEntity {
   @ManyToOne(() => Catalog, (catalog) => catalog.items, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'catalog_id' })

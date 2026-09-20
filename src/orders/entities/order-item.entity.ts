@@ -7,6 +7,9 @@ import { ProductVariant } from '../../products/entities/product-variant.entity';
 @Check('`unit_price` >= 0')
 @Check('`total_price` >= 0')
 @Check('`total_price` = (`quantity` * `unit_price`)')
+/**
+ * Captures a product snapshot and quantity included in an order.
+ */
 export class OrderItem extends AppBaseEntity {
   @ManyToOne(() => Order, (order) => order.items, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'order_id' })

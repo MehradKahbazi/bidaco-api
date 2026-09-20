@@ -5,6 +5,9 @@ import { InventoryMovement } from './inventory-movement.entity';
 
 @Entity('warehouses')
 @Index(['code'], { unique: true })
+/**
+ * Represents a physical or logical warehouse that holds inventory.
+ */
 export class Warehouse extends AppBaseEntity {
   @Column({ length: 150 }) name: string;
   @Column({ length: 50, unique: true }) code: string;

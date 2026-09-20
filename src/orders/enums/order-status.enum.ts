@@ -1,3 +1,6 @@
+/**
+ * Fulfillment lifecycle states for an order.
+ */
 export enum OrderStatus {
   PENDING = 'PENDING',
   CONFIRMED = 'CONFIRMED',

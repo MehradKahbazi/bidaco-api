@@ -7,6 +7,9 @@ import { ProductSpecification } from '../../products/entities/product-specificat
 
 @Entity('attributes')
 @Index(['slug'], { unique: true })
+/**
+ * Defines a configurable product or variant attribute.
+ */
 export class Attribute extends AppBaseEntity {
   @Column({ length: 150 }) name: string;
   @Column({ length: 170, unique: true }) slug: string;

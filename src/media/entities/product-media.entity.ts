@@ -5,6 +5,9 @@ import { Media } from './media.entity';
 
 @Entity('product_media')
 @Index(['product', 'sortOrder'])
+/**
+ * Associates a media asset with a product and its display settings.
+ */
 export class ProductMedia extends AppBaseEntity {
   @ManyToOne(() => Product, (product) => product.media, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'product_id' })

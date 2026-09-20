@@ -1,3 +1,6 @@
+/**
+ * Supported value representations for catalog attributes.
+ */
 export enum AttributeType {
   TEXT = 'TEXT',
   NUMBER = 'NUMBER',

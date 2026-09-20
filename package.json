@@ -21,9 +21,9 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
-    "docs": "compodoc -p tsconfig.doc.json -d docs",
-    "docs:serve": "compodoc -p tsconfig.doc.json -d docs -s",
-    "docs:open": "compodoc -p tsconfig.doc.json -d docs -s -o"
+    "docs": "compodoc -p tsconfig.doc.json -d documentation",
+    "docs:serve": "compodoc -p tsconfig.doc.json -d documentation -s",
+    "docs:open": "compodoc -p tsconfig.doc.json -d documentation -s -o"
   },
   "dependencies": {
     "@nestjs/common": "12.0.1",

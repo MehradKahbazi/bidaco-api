@@ -1,3 +1,6 @@
+/**
+ * Content entity types that can own SEO metadata.
+ */
 export enum SeoEntityType {
   PRODUCT = 'PRODUCT',
   CATEGORY = 'CATEGORY',

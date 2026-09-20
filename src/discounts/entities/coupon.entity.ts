@@ -17,6 +17,9 @@ import { CouponCategory } from './coupon-category.entity';
 @Check(
   '`starts_at` IS NULL OR `expires_at` IS NULL OR `starts_at` <= `expires_at`',
 )
+/**
+ * Represents a constrained discount code and its product or category scopes.
+ */
 export class Coupon extends AppBaseEntity {
   @Column({ length: 80, unique: true }) code: string;
   @Column({ type: 'enum', enum: CouponType }) type: CouponType;

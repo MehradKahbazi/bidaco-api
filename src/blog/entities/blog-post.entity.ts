@@ -22,6 +22,9 @@ import { SeoMetadata } from '../../seo/entities/seo-metadata.entity';
 @Index(['status', 'publishedAt'])
 @Index(['status', 'createdAt'])
 @Index(['author'])
+/**
+ * Represents authored blog content, publishing state, taxonomy, and media.
+ */
 export class BlogPost extends AppBaseEntity {
   @Column({ length: 250 }) title: string;
   @Column({ length: 270, unique: true }) slug: string;

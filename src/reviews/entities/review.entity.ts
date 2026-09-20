@@ -15,6 +15,9 @@ import { ReviewStatus } from '../enums/review-status.enum';
 @Unique(['user', 'product'])
 @Index(['product', 'status'])
 @Check('`rating` BETWEEN 1 AND 5')
+/**
+ * Represents a user's rating and review of a product.
+ */
 export class Review extends AppBaseEntity {
   @ManyToOne(() => User, (user) => user.reviews, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'user_id' })

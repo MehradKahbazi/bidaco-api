@@ -4,6 +4,9 @@ import { CatalogItem } from './catalog-item.entity';
 @Entity('catalogs')
 @Index(['slug'], { unique: true })
 @Index(['active', 'publishedAt'])
+/**
+ * Represents a published or draft catalog document and its items.
+ */
 export class Catalog extends AppBaseEntity {
   @Column({ length: 250 }) title: string;
   @Column({ length: 270, unique: true }) slug: string;

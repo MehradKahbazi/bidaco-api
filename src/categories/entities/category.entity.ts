@@ -16,6 +16,9 @@ import { SeoMetadata } from '../../seo/entities/seo-metadata.entity';
 @Index(['slug'], { unique: true })
 @Index(['parent'])
 @Index(['active'])
+/**
+ * Represents a hierarchical product category and its catalog relationships.
+ */
 export class Category extends AppBaseEntity {
   @Column({ length: 200 }) name: string;
   @Column({ length: 220, unique: true }) slug: string;

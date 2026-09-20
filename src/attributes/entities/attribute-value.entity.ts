@@ -13,6 +13,9 @@ import { ProductSpecification } from '../../products/entities/product-specificat
 
 @Entity('attribute_values')
 @Unique(['attribute', 'value'])
+/**
+ * Stores one selectable value for an attribute.
+ */
 export class AttributeValue extends AppBaseEntity {
   @ManyToOne(() => Attribute, (attribute) => attribute.values, {
     onDelete: 'CASCADE',

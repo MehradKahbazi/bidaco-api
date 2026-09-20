@@ -6,6 +6,9 @@ import { ProductRelationType } from '../enums/product-relation-type.enum';
 @Entity('product_relations')
 @Unique(['product', 'relatedProduct', 'type'])
 @Check('`product_id` <> `related_product_id`')
+/**
+ * Describes a directed relationship between two products.
+ */
 export class ProductRelation extends AppBaseEntity {
   @ManyToOne(() => Product, (product) => product.relations, {
     onDelete: 'CASCADE',

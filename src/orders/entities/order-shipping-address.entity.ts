@@ -2,6 +2,9 @@ import { Column, Entity, JoinColumn, OneToOne } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { Order } from './order.entity';
 @Entity('order_shipping_addresses')
+/**
+ * Stores the delivery address snapshot attached to an order.
+ */
 export class OrderShippingAddress extends AppBaseEntity {
   @OneToOne(() => Order, (order) => order.shippingAddress, {
     onDelete: 'CASCADE',

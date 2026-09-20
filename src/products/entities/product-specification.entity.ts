@@ -6,6 +6,9 @@ import { AttributeValue } from '../../attributes/entities/attribute-value.entity
 
 @Entity('product_specifications')
 @Unique(['product', 'attribute'])
+/**
+ * Stores a named specification displayed for a product.
+ */
 export class ProductSpecification extends AppBaseEntity {
   @ManyToOne(() => Product, (product) => product.specifications, {
     onDelete: 'CASCADE',

@@ -29,6 +29,10 @@ import { RecentlyViewedProduct } from '../../recently-viewed/entities/recently-v
 @Index(['featured', 'status'])
 @Check('`average_rating` >= 0 AND `average_rating` <= 5')
 @Check('`review_count` >= 0')
+/**
+ * Represents a sellable catalog product and its variants, media, pricing
+ * relationships, and discovery metadata.
+ */
 export class Product extends AppBaseEntity {
   @Column({ length: 250 }) name: string;
   @Column({ length: 270, unique: true }) slug: string;

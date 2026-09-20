@@ -5,6 +5,9 @@ import { ProductVariant } from './product-variant.entity';
 
 @Entity('product_bundle_items')
 @Check('`quantity` > 0')
+/**
+ * Defines a product variant and quantity contained in a bundle.
+ */
 export class ProductBundleItem extends AppBaseEntity {
   @ManyToOne(() => ProductBundle, (bundle) => bundle.items, {
     onDelete: 'CASCADE',

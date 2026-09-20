@@ -16,6 +16,9 @@ import { PaymentTransaction } from './payment-transaction.entity';
 @Index(['order'])
 @Index(['authority'])
 @Check('`amount` > 0')
+/**
+ * Represents a payment attempt and its gateway transaction history for an order.
+ */
 export class Payment extends AppBaseEntity {
   @ManyToOne(() => Order, (order) => order.payments, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'order_id' })

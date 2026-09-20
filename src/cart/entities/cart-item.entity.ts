@@ -5,6 +5,9 @@ import { ProductVariant } from '../../products/entities/product-variant.entity';
 @Entity('cart_items')
 @Unique(['cart', 'variant'])
 @Check('`quantity` > 0')
+/**
+ * Represents a product variant and quantity held in a user's cart.
+ */
 export class CartItem extends AppBaseEntity {
   @ManyToOne(() => Cart, (cart) => cart.items, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'cart_id' })

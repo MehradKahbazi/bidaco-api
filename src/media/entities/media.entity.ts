@@ -3,6 +3,9 @@ import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { ProductMedia } from './product-media.entity';
 
 @Entity('media')
+/**
+ * Stores a reusable media asset and its file metadata.
+ */
 export class Media extends AppBaseEntity {
   @Column({ length: 1000 }) path: string;
   @Column({ name: 'mime_type', type: 'varchar', length: 100, nullable: true })

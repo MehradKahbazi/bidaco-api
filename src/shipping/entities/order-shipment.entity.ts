@@ -5,6 +5,9 @@ import { ShipmentStatus } from '../enums/shipment-status.enum';
 import { ShippingMethod } from './shipping-method.entity';
 @Entity('order_shipments')
 @Index(['order'])
+/**
+ * Represents the shipment fulfillment record associated with an order.
+ */
 export class OrderShipment extends AppBaseEntity {
   @ManyToOne(() => Order, (order) => order.shipments, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'order_id' })

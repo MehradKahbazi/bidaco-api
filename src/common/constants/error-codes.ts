@@ -1,3 +1,6 @@
+/**
+ * Stable application error identifiers used by the HTTP error envelope.
+ */
 export const ErrorCode = {
   VALIDATION_ERROR: 'VALIDATION_ERROR',
   BAD_REQUEST: 'BAD_REQUEST',

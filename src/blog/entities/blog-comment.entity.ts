@@ -5,6 +5,9 @@ import { User } from '../../users/entities/user.entity';
 import { CommentStatus } from '../enums/comment-status.enum';
 @Entity('blog_comments')
 @Index(['post', 'status'])
+/**
+ * Represents a user or guest comment awaiting moderation or publication.
+ */
 export class BlogComment extends AppBaseEntity {
   @ManyToOne(() => BlogPost, (post) => post.comments, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'post_id' })

@@ -4,6 +4,9 @@ import { Payment } from './payment.entity';
 @Entity('payment_transactions')
 @Index(['payment', 'createdAt'])
 @Index(['gatewayReference'])
+/**
+ * Records a gateway interaction belonging to a payment attempt.
+ */
 export class PaymentTransaction extends AppBaseEntity {
   @ManyToOne(() => Payment, (payment) => payment.transactions, {
     onDelete: 'CASCADE',

@@ -51,4 +51,8 @@ import { HealthModule } from './health/health.module';
     },
   ],
 })
+/**
+ * Composes the application-wide configuration, persistence, security,
+ * authentication, health, and global authorization providers.
+ */
 export class AppModule {}

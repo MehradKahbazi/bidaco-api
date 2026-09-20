@@ -6,6 +6,9 @@ import { ProductVariant } from './product-variant.entity';
 @Index(['variant', 'createdAt'])
 @Check('`price` >= 0')
 @Check('`compare_price` IS NULL OR `compare_price` >= 0')
+/**
+ * Records a historical price for a product variant.
+ */
 export class ProductPriceHistory extends AppBaseEntity {
   @ManyToOne(() => ProductVariant, (variant) => variant.priceHistory, {
     onDelete: 'CASCADE',
