@@ -1,9 +1,10 @@
-import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
+import { Column, Entity, Index, JoinColumn, ManyToOne, Unique } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { Product } from '../../products/entities/product.entity';
 import { Media } from './media.entity';
 
 @Entity('product_media')
+@Unique(['product', 'media'])
 @Index(['product', 'sortOrder'])
 /**
  * Associates a media asset with a product and its display settings.

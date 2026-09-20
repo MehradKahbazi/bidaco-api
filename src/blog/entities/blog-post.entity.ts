@@ -7,7 +7,6 @@ import {
   ManyToMany,
   ManyToOne,
   OneToMany,
-  OneToOne,
 } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { BlogPostStatus } from '../enums/blog-post-status.enum';
@@ -16,7 +15,6 @@ import { BlogCategory } from './blog-category.entity';
 import { BlogTag } from './blog-tag.entity';
 import { BlogPostMedia } from './blog-post-media.entity';
 import { BlogComment } from './blog-comment.entity';
-import { SeoMetadata } from '../../seo/entities/seo-metadata.entity';
 @Entity('blog_posts')
 @Index(['slug'], { unique: true })
 @Index(['status', 'publishedAt'])
@@ -27,7 +25,7 @@ import { SeoMetadata } from '../../seo/entities/seo-metadata.entity';
  */
 export class BlogPost extends AppBaseEntity {
   @Column({ length: 250 }) title: string;
-  @Column({ length: 270, unique: true }) slug: string;
+  @Column({ length: 270 }) slug: string;
   @Column({ type: 'text', nullable: true }) excerpt: string | null;
   @Column({ type: 'longtext' }) content: string;
   @Column({ type: 'enum', enum: BlogPostStatus, default: BlogPostStatus.DRAFT })
@@ -79,5 +77,4 @@ export class BlogPost extends AppBaseEntity {
   @OneToMany(() => BlogPostMedia, (media) => media.post) media: BlogPostMedia[];
   @OneToMany(() => BlogComment, (comment) => comment.post)
   comments: BlogComment[];
-  @OneToOne(() => SeoMetadata, (seo) => seo.blogPost) seo: SeoMetadata | null;
 }

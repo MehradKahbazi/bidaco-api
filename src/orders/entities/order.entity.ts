@@ -33,7 +33,7 @@ export class Order extends AppBaseEntity {
   @ManyToOne(() => User, (user) => user.orders, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'user_id' })
   user: User;
-  @Column({ name: 'order_number', length: 80, unique: true })
+  @Column({ name: 'order_number', length: 80 })
   orderNumber: string;
   @Column({ type: 'enum', enum: OrderStatus, default: OrderStatus.PENDING })
   status: OrderStatus;

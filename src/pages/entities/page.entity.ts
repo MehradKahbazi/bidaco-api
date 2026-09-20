@@ -1,6 +1,5 @@
-import { Column, Entity, Index, OneToOne } from 'typeorm';
+import { Column, Entity, Index } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
-import { SeoMetadata } from '../../seo/entities/seo-metadata.entity';
 @Entity('pages')
 @Index(['slug'], { unique: true })
 /**
@@ -11,5 +10,4 @@ export class Page extends AppBaseEntity {
   @Column({ length: 270, unique: true }) slug: string;
   @Column({ type: 'longtext' }) content: string;
   @Column({ default: false }) published: boolean;
-  @OneToOne(() => SeoMetadata, (seo) => seo.page) seo: SeoMetadata | null;
 }

@@ -1,32 +1,28 @@
-import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
+import { Check, Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 
 import { AppBaseEntity } from '../../common/database/entities';
 import { ProductVariant } from '../../products/entities/product-variant.entity';
+import { InventoryMovementType } from '../enums/inventory-movement-type.enum';
 import { Warehouse } from './warehouse.entity';
 
-/**
- * Direction or reason represented by an inventory movement.
- */
-export enum InventoryMovementType {
-  IN = 'IN',
-  OUT = 'OUT',
-  ADJUSTMENT = 'ADJUSTMENT',
-  RESERVE = 'RESERVE',
-  RELEASE = 'RELEASE',
-}
-
 @Entity('inventory_movements')
-@Index('idx_inventory_movements_variant', ['variantId'])
-@Index('idx_inventory_movements_warehouse', ['warehouseId'])
-@Index('idx_inventory_movements_created_at', ['createdAt'])
-@Index('idx_inventory_movements_variant_warehouse', [
-  'variantId',
+@Index('idx_inventory_movements_variant_created', ['variantId', 'createdAt'])
+@Index('idx_inventory_movements_warehouse_created', [
   'warehouseId',
+  'createdAt',
 ])
+@Check('chk_inventory_movements_quantity_positive', '`quantity` > 0')
+@Check('chk_inventory_movements_before_nonnegative', '`before_quantity` >= 0')
+@Check('chk_inventory_movements_after_nonnegative', '`after_quantity` >= 0')
 /**
- * Records a stock quantity change for an inventory item.
+ * Records an inventory quantity change for a product variant
+ * within a specific warehouse.
  */
 export class InventoryMovement extends AppBaseEntity {
+  // ─────────────────────────────────────────────
+  // Variant
+  // ─────────────────────────────────────────────
+
   @Column({
     name: 'variant_id',
     type: 'int',
@@ -40,6 +36,10 @@ export class InventoryMovement extends AppBaseEntity {
     name: 'variant_id',
   })
   variant: ProductVariant;
+
+  // ─────────────────────────────────────────────
+  // Warehouse
+  // ─────────────────────────────────────────────
 
   @Column({
     name: 'warehouse_id',
@@ -55,6 +55,10 @@ export class InventoryMovement extends AppBaseEntity {
   })
   warehouse: Warehouse;
 
+  // ─────────────────────────────────────────────
+  // Movement
+  // ─────────────────────────────────────────────
+
   @Column({
     type: 'enum',
     enum: InventoryMovementType,
@@ -67,9 +71,25 @@ export class InventoryMovement extends AppBaseEntity {
   quantity: number;
 
   @Column({
+    name: 'before_quantity',
+    type: 'int',
+  })
+  beforeQuantity: number;
+
+  @Column({
+    name: 'after_quantity',
+    type: 'int',
+  })
+  afterQuantity: number;
+
+  // ─────────────────────────────────────────────
+  // Reference
+  // ─────────────────────────────────────────────
+
+  @Column({
     name: 'reference_type',
     type: 'varchar',
-    length: 50,
+    length: 100,
     nullable: true,
   })
   referenceType: string | null;
@@ -83,8 +103,8 @@ export class InventoryMovement extends AppBaseEntity {
 
   @Column({
     type: 'varchar',
-    length: 500,
+    length: 255,
     nullable: true,
   })
-  note: string | null;
+  reason: string | null;
 }

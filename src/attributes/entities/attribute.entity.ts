@@ -12,7 +12,7 @@ import { ProductSpecification } from '../../products/entities/product-specificat
  */
 export class Attribute extends AppBaseEntity {
   @Column({ length: 150 }) name: string;
-  @Column({ length: 170, unique: true }) slug: string;
+  @Column({ length: 170 }) slug: string;
   @Column({ type: 'enum', enum: AttributeType }) type: AttributeType;
   @Column({ type: 'enum', enum: AttributeScope }) scope: AttributeScope;
   @Column({ type: 'varchar', length: 50, nullable: true }) unit: string | null;

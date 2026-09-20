@@ -1,5 +1,5 @@
 import { Check, Column, Entity, Index, OneToMany } from 'typeorm';
-import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
+import { AppBaseEntity } from '../../common/database/entities';
 import { CouponType } from '../enums/coupon-type.enum';
 import { CouponProduct } from './coupon-product.entity';
 import { CouponCategory } from './coupon-category.entity';
@@ -17,11 +17,8 @@ import { CouponCategory } from './coupon-category.entity';
 @Check(
   '`starts_at` IS NULL OR `expires_at` IS NULL OR `starts_at` <= `expires_at`',
 )
-/**
- * Represents a constrained discount code and its product or category scopes.
- */
 export class Coupon extends AppBaseEntity {
-  @Column({ length: 80, unique: true }) code: string;
+  @Column({ length: 80 }) code: string;
   @Column({ type: 'enum', enum: CouponType }) type: CouponType;
   @Column({ type: 'decimal', precision: 15, scale: 0 }) value: string;
   @Column({

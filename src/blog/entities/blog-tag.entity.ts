@@ -8,6 +8,6 @@ import { BlogPost } from './blog-post.entity';
  */
 export class BlogTag extends AppBaseEntity {
   @Column({ length: 150 }) name: string;
-  @Column({ length: 170, unique: true }) slug: string;
+  @Column({ length: 170 }) slug: string;
   @ManyToMany(() => BlogPost, (post) => post.tags) posts: BlogPost[];
 }

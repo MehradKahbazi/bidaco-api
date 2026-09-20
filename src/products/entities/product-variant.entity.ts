@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   Entity,
   Index,
@@ -8,79 +9,79 @@ import {
 } from 'typeorm';
 
 import { AppBaseEntity } from '../../common/database/entities';
-
-import { Product } from './product.entity';
-import { ProductBundleItem } from './product-bundle-item.entity';
-import { ProductPriceHistory } from './product-price-history.entity';
-
 import { VariantAttributeValue } from '../../attributes/entities/variant-attribute-value.entity';
 import { CartItem } from '../../cart/entities/cart-item.entity';
 import { CatalogItem } from '../../catalogs/entities/catalog-item.entity';
-import { OrderItem } from '../../orders/entities/order-item.entity';
-
-import { InventoryStock } from '../../inventory/entities/inventory-stock.entity';
 import { InventoryMovement } from '../../inventory/entities/inventory-movement.entity';
+import { InventoryStock } from '../../inventory/entities/inventory-stock.entity';
+import { OrderItem } from '../../orders/entities/order-item.entity';
+import { ProductBundleItem } from './product-bundle-item.entity';
+import { ProductPriceHistory } from './product-price-history.entity';
+import { Product } from './product.entity';
 
 @Entity('product_variants')
-@Index('uq_product_variants_sku', ['sku'], {
-  unique: true,
-})
-@Index('idx_product_variants_product', ['productId'])
+@Index('uq_product_variants_sku', ['sku'], { unique: true })
+@Check('chk_product_variants_price_nonnegative', '`price` >= 0')
+@Check(
+  'chk_product_variants_compare_price_nonnegative',
+  '`compare_price` IS NULL OR `compare_price` >= 0',
+)
+@Check(
+  'chk_product_variants_min_order_quantity_positive',
+  '`min_order_quantity` > 0',
+)
+@Check(
+  'chk_product_variants_order_quantity_step_positive',
+  '`order_quantity_step` > 0',
+)
 /**
- * Represents a purchasable product variant with SKU and inventory identity.
+ * Represents a purchasable product variant with SKU,
+ * pricing, ordering rules, and inventory identity.
  */
 export class ProductVariant extends AppBaseEntity {
-  @Column({
-    name: 'product_id',
-    type: 'int',
-  })
+  @Column({ name: 'product_id', type: 'int' })
   productId: number;
 
   @ManyToOne(() => Product, (product) => product.variants, {
     onDelete: 'CASCADE',
   })
-  @JoinColumn({
-    name: 'product_id',
-  })
+  @JoinColumn({ name: 'product_id' })
   product: Product;
 
-  @Column({
-    type: 'varchar',
-    length: 100,
-  })
+  @Column({ type: 'varchar', length: 100 })
   sku: string;
 
-  @Column({
-    type: 'varchar',
-    length: 255,
-    nullable: true,
-  })
-  name: string | null;
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  barcode: string | null;
 
   @Column({
     type: 'decimal',
     precision: 15,
-    scale: 2,
+    scale: 0,
   })
   price: string;
 
   @Column({
-    name: 'compare_at_price',
+    name: 'compare_price',
     type: 'decimal',
     precision: 15,
-    scale: 2,
+    scale: 0,
     nullable: true,
   })
-  compareAtPrice: string | null;
+  comparePrice: string | null;
 
   @Column({
-    name: 'cost_price',
-    type: 'decimal',
-    precision: 15,
-    scale: 2,
-    nullable: true,
+    type: 'boolean',
+    default: true,
   })
-  costPrice: string | null;
+  active: boolean;
+
+  @Column({
+    name: 'is_default',
+    type: 'boolean',
+    default: false,
+  })
+  isDefault: boolean;
 
   @Column({
     name: 'min_order_quantity',
@@ -97,10 +98,11 @@ export class ProductVariant extends AppBaseEntity {
   orderQuantityStep: number;
 
   @Column({
-    type: 'boolean',
-    default: true,
+    name: 'sort_order',
+    type: 'int',
+    nullable: true,
   })
-  active: boolean;
+  sortOrder: number | null;
 
   @OneToMany(
     () => VariantAttributeValue,

@@ -10,7 +10,7 @@ import { InventoryMovement } from './inventory-movement.entity';
  */
 export class Warehouse extends AppBaseEntity {
   @Column({ length: 150 }) name: string;
-  @Column({ length: 50, unique: true }) code: string;
+  @Column({ length: 50 }) code: string;
   @Column({ default: true }) active: boolean;
   @OneToMany(() => InventoryStock, (stock) => stock.warehouse)
   stocks: InventoryStock[];

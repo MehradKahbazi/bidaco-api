@@ -4,7 +4,7 @@ import { AppBaseEntity } from '../../common/database/entities';
 import { User } from '../../users/entities/user.entity';
 
 /**
- * Authentication account linked to a user for a specific provider.
+ * Authentication provider used to authenticate a user.
  */
 export enum AuthProvider {
   PASSWORD = 'PASSWORD',
@@ -19,10 +19,10 @@ export enum AuthProvider {
   unique: true,
 })
 /**
- * Stores provider-specific identity data without mixing it into the user row.
+ * Stores provider-specific authentication data independently from the user.
  *
- * Password credentials are represented by a hash; external providers use
- * their provider account identifier instead.
+ * PASSWORD accounts use passwordHash.
+ * External providers such as GOOGLE use providerAccountId.
  */
 export class AuthAccount extends AppBaseEntity {
   @Column({

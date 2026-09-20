@@ -9,7 +9,7 @@ import { CatalogItem } from './catalog-item.entity';
  */
 export class Catalog extends AppBaseEntity {
   @Column({ length: 250 }) title: string;
-  @Column({ length: 270, unique: true }) slug: string;
+  @Column({ length: 270 }) slug: string;
   @Column({ type: 'text', nullable: true }) description: string | null;
   @Column({
     name: 'cover_image',

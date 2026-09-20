@@ -1,24 +1,37 @@
-import { Column, Entity, OneToOne, Unique } from 'typeorm';
+import { Column, Entity, Unique } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { SeoEntityType } from '../enums/seo-entity-type.enum';
-import { Product } from '../../products/entities/product.entity';
-import { Category } from '../../categories/entities/category.entity';
-import { BlogPost } from '../../blog/entities/blog-post.entity';
-import { BlogCategory } from '../../blog/entities/blog-category.entity';
-import { Page } from '../../pages/entities/page.entity';
+
 @Entity('seo_metadata')
 @Unique(['entityType', 'entityId'])
 /**
  * Stores search-engine and social metadata associated with a content entity.
+ *
+ * The target entity is represented polymorphically through
+ * `entityType` + `entityId`.
  */
 export class SeoMetadata extends AppBaseEntity {
   @Column({ name: 'entity_type', type: 'enum', enum: SeoEntityType })
   entityType: SeoEntityType;
-  @Column({ name: 'entity_id' }) entityId: number;
-  @Column({ name: 'meta_title', type: 'varchar', length: 255, nullable: true })
+
+  @Column({ name: 'entity_id' })
+  entityId: number;
+
+  @Column({
+    name: 'meta_title',
+    type: 'varchar',
+    length: 255,
+    nullable: true,
+  })
   metaTitle: string | null;
-  @Column({ name: 'meta_description', type: 'text', nullable: true })
+
+  @Column({
+    name: 'meta_description',
+    type: 'text',
+    nullable: true,
+  })
   metaDescription: string | null;
+
   @Column({
     name: 'canonical_url',
     type: 'varchar',
@@ -26,12 +39,30 @@ export class SeoMetadata extends AppBaseEntity {
     nullable: true,
   })
   canonicalUrl: string | null;
-  @Column({ name: 'og_title', type: 'varchar', length: 255, nullable: true })
+
+  @Column({
+    name: 'og_title',
+    type: 'varchar',
+    length: 255,
+    nullable: true,
+  })
   ogTitle: string | null;
-  @Column({ name: 'og_description', type: 'text', nullable: true })
+
+  @Column({
+    name: 'og_description',
+    type: 'text',
+    nullable: true,
+  })
   ogDescription: string | null;
-  @Column({ name: 'og_image', type: 'varchar', length: 2048, nullable: true })
+
+  @Column({
+    name: 'og_image',
+    type: 'varchar',
+    length: 2048,
+    nullable: true,
+  })
   ogImage: string | null;
+
   @Column({
     name: 'twitter_title',
     type: 'varchar',
@@ -39,8 +70,14 @@ export class SeoMetadata extends AppBaseEntity {
     nullable: true,
   })
   twitterTitle: string | null;
-  @Column({ name: 'twitter_description', type: 'text', nullable: true })
+
+  @Column({
+    name: 'twitter_description',
+    type: 'text',
+    nullable: true,
+  })
   twitterDescription: string | null;
+
   @Column({
     name: 'twitter_image',
     type: 'varchar',
@@ -48,16 +85,17 @@ export class SeoMetadata extends AppBaseEntity {
     nullable: true,
   })
   twitterImage: string | null;
-  @Column({ default: true }) index: boolean;
-  @Column({ default: true }) follow: boolean;
-  @Column({ name: 'structured_data_override', type: 'json', nullable: true })
+
+  @Column({ default: true })
+  index: boolean;
+
+  @Column({ default: true })
+  follow: boolean;
+
+  @Column({
+    name: 'structured_data_override',
+    type: 'json',
+    nullable: true,
+  })
   structuredDataOverride: Record<string, unknown> | null;
-  @OneToOne(() => Product, (product) => product.seo)
-  product: Product | null;
-  @OneToOne(() => Category, (category) => category.seo)
-  category: Category | null;
-  @OneToOne(() => BlogPost, (post) => post.seo) blogPost: BlogPost | null;
-  @OneToOne(() => BlogCategory, (category) => category.seo)
-  blogCategory: BlogCategory | null;
-  @OneToOne(() => Page, (page) => page.seo) page: Page | null;
 }
