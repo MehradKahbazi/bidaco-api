@@ -4,7 +4,6 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
 import { Repository } from 'typeorm';
@@ -75,8 +74,6 @@ export class AuthService {
     private readonly googleAuthProvider: GoogleAuthProvider,
 
     private readonly transactionService: TransactionService,
-
-    private readonly configService: ConfigService,
   ) {}
 
   /**
