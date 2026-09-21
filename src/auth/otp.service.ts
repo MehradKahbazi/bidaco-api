@@ -18,6 +18,7 @@ import { HashingService } from '../common/security/hashing.service';
  * Manages hashed, short-lived, single-use OTP requests.
  *
  * The service is responsible for:
+ *
  * - OTP generation
  * - Secure OTP hashing
  * - OTP expiration
@@ -25,6 +26,9 @@ import { HashingService } from '../common/security/hashing.service';
  * - OTP request invalidation
  * - OTP verification
  * - Verification attempt limits
+ *
+ * The authentication purpose is stored with the OTP request, but it is
+ * determined by AuthService and never supplied directly by the client.
  *
  * OTP request throttling is currently implemented using the
  * `otp_requests` table and does not require an external cache.
@@ -85,8 +89,10 @@ export class OtpService {
   /**
    * Creates and persists a new OTP request.
    *
-   * Before generating a new OTP, request throttling is applied to prevent
-   * repeated SMS requests and abuse of the authentication endpoint.
+   * The OTP purpose is supplied by the authentication service after it
+   * determines whether the mobile number belongs to an existing user.
+   *
+   * Before generating a new OTP, request throttling is applied.
    *
    * A successful request invalidates previously active OTPs for the same
    * mobile number and purpose.
@@ -94,11 +100,10 @@ export class OtpService {
    * The generated OTP code is never returned from this method.
    *
    * @param mobile Mobile number receiving the OTP.
-   * @param purpose OTP authentication purpose.
+   * @param purpose Authentication purpose determined by the backend.
    * @returns OTP expiration timestamp.
    *
-   * @throws HttpException When the cooldown or rolling request limit
-   * is exceeded.
+   * @throws HttpException With HTTP 429 when an OTP request limit is exceeded.
    */
   async requestOtp(
     mobile: string,
@@ -140,7 +145,11 @@ export class OtpService {
   }
 
   /**
-   * Verifies and consumes the newest active OTP.
+   * Verifies and consumes the newest active OTP for a mobile number.
+   *
+   * The authentication purpose is intentionally not accepted as an argument.
+   * It is read from the persisted OTP record, preventing the client from
+   * changing REGISTER into LOGIN or vice versa.
    *
    * Verification is executed inside the transaction supplied by the caller.
    *
@@ -150,7 +159,6 @@ export class OtpService {
    * @param manager Transaction-scoped TypeORM entity manager.
    * @param mobile Mobile number associated with the OTP.
    * @param code Submitted six-digit OTP code.
-   * @param purpose OTP authentication purpose.
    * @returns The successfully consumed OTP entity.
    *
    * @throws BadRequestException When no active OTP exists or the OTP
@@ -163,14 +171,18 @@ export class OtpService {
     manager: EntityManager,
     mobile: string,
     code: string,
-    purpose: OtpPurpose,
   ): Promise<OtpRequest> {
     const repository = manager.getRepository(OtpRequest);
 
+    /**
+     * Find the newest unused OTP regardless of its purpose.
+     *
+     * Purpose is intentionally read from the database instead of being
+     * accepted from the client.
+     */
     const otp = await repository.findOne({
       where: {
         mobile,
-        purpose,
         usedAt: IsNull(),
       },
       order: {
@@ -210,6 +222,11 @@ export class OtpService {
       throw new UnauthorizedException('Invalid OTP');
     }
 
+    /**
+     * Mark the OTP as consumed before returning it.
+     *
+     * This guarantees that the same OTP cannot be reused.
+     */
     otp.usedAt = new Date();
 
     await repository.save(otp);
@@ -232,7 +249,7 @@ export class OtpService {
    *
    * The limits are intentionally applied across OTP purposes rather than
    * separately for LOGIN and REGISTER. This prevents bypassing the limit
-   * by alternating between purposes.
+   * by switching authentication states.
    *
    * @param mobile Mobile number requesting an OTP.
    *
@@ -244,8 +261,8 @@ export class OtpService {
     /**
      * Find the most recent OTP request for this mobile number.
      *
-     * Purpose is intentionally not included in this query so LOGIN and
-     * REGISTER requests share the same cooldown.
+     * Purpose is intentionally excluded so LOGIN and REGISTER share
+     * the same cooldown.
      */
     const latestRequest = await this.otpRepository.findOne({
       where: {
@@ -272,7 +289,7 @@ export class OtpService {
     }
 
     /**
-     * Count OTP requests created during the rolling window.
+     * Count all OTP requests created during the rolling window.
      */
     const windowStart = new Date(now - this.requestWindowMs);
 
@@ -281,7 +298,7 @@ export class OtpService {
       .where('otp.mobile = :mobile', {
         mobile,
       })
-      .andWhere('otp.createdAt >= :windowStart', {
+      .andWhere('otp.created_at >= :windowStart', {
         windowStart,
       })
       .getCount();
@@ -301,7 +318,7 @@ export class OtpService {
    * Only OTPs that have not already been consumed are invalidated.
    *
    * @param mobile Mobile number associated with the OTPs.
-   * @param purpose OTP authentication purpose.
+   * @param purpose Authentication purpose of the OTPs.
    */
   private async invalidateActiveOtps(
     mobile: string,
