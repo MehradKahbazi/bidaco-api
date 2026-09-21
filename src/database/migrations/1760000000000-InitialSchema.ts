@@ -108,9 +108,9 @@ export class InitialSchema1760000000000 implements MigrationInterface {
     await queryRunner.query(
       `CREATE TABLE \`otp_requests\` (
     \`id\` int NOT NULL AUTO_INCREMENT,
-    \`created_at\` datetime(0) NOT NULL,
-    \`updated_at\` datetime(0) NOT NULL,
-    \`deleted_at\` datetime NULL,
+    \`created_at\` datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updated_at\` datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    \`deleted_at\` datetime(0) NULL,
 
     \`mobile\` varchar(30) NOT NULL,
     \`purpose\` enum('LOGIN','REGISTER') NOT NULL,
