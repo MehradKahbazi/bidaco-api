@@ -23,6 +23,7 @@ import { LoginPasswordDto } from './dto/login-password.dto';
 import { RegisterPasswordDto } from './dto/register-password.dto';
 import { RequestOtpDto } from './dto/request-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
+import { LinkGoogleAccountDto } from './dto/link-google-account.dto';
 
 /**
  * Authentication Controller.
@@ -170,6 +171,49 @@ export class AuthController {
   })
   googleLogin(@Body() dto: GoogleLoginDto) {
     return this.authService.googleLogin(dto);
+  }
+
+  /**
+   * Links a verified Google account to the currently authenticated user.
+   *
+   * The current user must already be authenticated with a valid JWT.
+   * Google accounts are never linked automatically based only on email.
+   *
+   * @param userId Authenticated application user ID.
+   * @param dto Google account linking credential.
+   * @returns Result describing the successful account link.
+   */
+  @Post('google/link')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Link Google account',
+    description:
+      'Links a verified Google account to the currently authenticated user.',
+  })
+  @ApiBody({
+    type: LinkGoogleAccountDto,
+    description: 'Google credential used for account linking.',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Google account linked successfully.',
+  })
+  @ApiResponse({
+    status: HttpStatus.UNAUTHORIZED,
+    description:
+      'The authentication token is invalid or the current user is inactive.',
+  })
+  @ApiResponse({
+    status: HttpStatus.CONFLICT,
+    description:
+      'The Google account is already linked to this or another user.',
+  })
+  linkGoogleAccount(
+    @CurrentUser('sub') userId: number,
+    @Body() dto: LinkGoogleAccountDto,
+  ) {
+    return this.authService.linkGoogleAccount(userId, dto.credential);
   }
 
   /**
