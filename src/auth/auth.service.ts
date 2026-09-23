@@ -661,4 +661,17 @@ export class AuthService {
 
     return driverError.code === 'ER_DUP_ENTRY' || driverError.errno === 1062;
   }
+
+  /**
+   * Returns the authentication methods currently available to clients.
+   *
+   * This information is safe to expose publicly and is intended for
+   * frontend applications to determine which authentication options
+   * should be displayed.
+   *
+   * @returns Current authentication method availability.
+   */
+  async getAuthenticationMethods() {
+    return this.authPolicyService.getAvailableMethods();
+  }
 }
