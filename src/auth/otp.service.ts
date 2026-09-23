@@ -6,69 +6,53 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, IsNull, Repository } from 'typeorm';
 import { randomInt } from 'crypto';
+import { EntityManager, Repository } from 'typeorm';
 
-import { HashingService } from '../common/security/hashing.service';
 import { OtpRequest } from './entities/otp-request.entity';
 import { OtpPurpose } from './enums/otp-purpose.enum';
+import { HashingService } from '../common/security/hashing.service';
 
 /**
- * Manages secure, short-lived, single-use OTP requests.
+ * Handles OTP generation, persistence, rate limiting, expiration,
+ * attempt tracking, and one-time consumption.
  *
- * Responsibilities include:
- * - OTP generation
- * - OTP hashing
- * - OTP expiration
- * - OTP request cooldown
- * - OTP request rate limiting
- * - Previous OTP invalidation
- * - OTP verification attempt limiting
- * - Single-use OTP enforcement
+ * OTP authentication remains stateless at the JWT layer while OTP state
+ * itself is persisted temporarily in the database.
  *
  * @class OtpService
  */
 @Injectable()
 export class OtpService {
   /**
-   * OTP lifetime in milliseconds.
-   *
-   * @private
+   * Maximum amount of time an OTP remains valid.
    */
   private readonly otpTtlMs = 2 * 60 * 1000;
 
   /**
-   * Maximum number of verification attempts for one OTP.
-   *
-   * @private
+   * Maximum number of verification attempts for a single OTP.
    */
   private readonly maxAttempts = 5;
 
   /**
-   * Minimum time between two OTP requests for the same mobile number.
-   *
-   * @private
+   * Minimum interval between OTP requests for the same mobile number.
    */
   private readonly requestCooldownMs = 60 * 1000;
 
   /**
-   * Rolling rate-limit window for OTP requests.
-   *
-   * @private
+   * Rolling time window used for OTP request rate limiting.
    */
   private readonly requestWindowMs = 15 * 60 * 1000;
 
   /**
-   * Maximum number of OTP requests allowed during the rolling window.
-   *
-   * @private
+   * Maximum OTP requests allowed within the rolling request window.
    */
   private readonly maxRequestsPerWindow = 5;
 
   /**
    * Creates an OTP service.
    *
-   * @param otpRepository Repository used to persist OTP requests.
+   * @param otpRepository Repository used for OTP persistence.
    * @param hashingService Service used to hash and verify OTP codes.
    */
   constructor(
@@ -80,27 +64,19 @@ export class OtpService {
   /**
    * Creates and persists a new OTP request.
    *
-   * The OTP purpose is determined by AuthService and is never supplied
-   * directly by the client.
+   * Existing active OTP requests for the same mobile number are invalidated
+   * before the new OTP is stored.
    *
    * @param mobile Normalized mobile number.
-   * @param purpose Server-determined OTP purpose.
-   * @returns OTP expiration information.
-   *
-   * @throws HttpException When the request rate limit is exceeded.
+   * @param purpose Authentication purpose determined by AuthService.
+   * @returns Expiration timestamp of the generated OTP.
+   * @throws HttpException When the mobile number exceeds the request rate limit.
    */
   async requestOtp(
     mobile: string,
     purpose: OtpPurpose,
   ): Promise<{ expiresAt: Date }> {
     await this.assertRequestAllowed(mobile);
-
-    /**
-     * Only one active OTP should exist for a mobile number at a time.
-     *
-     * Purpose is intentionally ignored here because it is determined
-     * server-side and the newest OTP should always be the only valid one.
-     */
     await this.invalidateActiveOtps(mobile);
 
     const code = this.generateCode();
@@ -118,34 +94,30 @@ export class OtpService {
 
     await this.otpRepository.save(otp);
 
-    /**
-     * OTP codes are intentionally logged only outside production.
-     *
-     * This allows local development without exposing OTPs in production logs.
-     */
     if (process.env.NODE_ENV !== 'production') {
       console.log(`[OTP] ${mobile} -> ${code}`);
     }
 
-    return {
-      expiresAt,
-    };
+    return { expiresAt };
   }
 
   /**
-   * Verifies the latest active OTP for a mobile number.
+   * Verifies and atomically consumes the latest active OTP.
    *
-   * The OTP purpose is read from the persisted OTP record rather than
-   * being accepted from the client.
+   * The OTP row is locked for update while it is being validated. This
+   * prevents concurrent verification requests from successfully consuming
+   * the same OTP more than once.
    *
-   * @param manager Transaction-bound TypeORM entity manager.
+   * The method must be called with the EntityManager belonging to an active
+   * transaction.
+   *
+   * @param manager Transaction-scoped entity manager.
    * @param mobile Normalized mobile number.
-   * @param code OTP code supplied by the client.
-   * @returns The verified OTP request.
-   *
-   * @throws BadRequestException When no active OTP exists or it expired.
+   * @param code Plain six-digit OTP supplied by the client.
+   * @returns The verified and consumed OTP request.
+   * @throws BadRequestException When no active OTP exists or the OTP expired.
    * @throws HttpException When the maximum verification attempts is reached.
-   * @throws UnauthorizedException When the OTP code is invalid.
+   * @throws UnauthorizedException When the supplied OTP is incorrect.
    */
   async verifyOtp(
     manager: EntityManager,
@@ -154,15 +126,13 @@ export class OtpService {
   ): Promise<OtpRequest> {
     const repository = manager.getRepository(OtpRequest);
 
-    const otp = await repository.findOne({
-      where: {
-        mobile,
-        usedAt: IsNull(),
-      },
-      order: {
-        createdAt: 'DESC',
-      },
-    });
+    const otp = await repository
+      .createQueryBuilder('otp')
+      .setLock('pessimistic_write')
+      .where('otp.mobile = :mobile', { mobile })
+      .andWhere('otp.used_at IS NULL')
+      .orderBy('otp.created_at', 'DESC')
+      .getOne();
 
     if (!otp) {
       throw new BadRequestException('No active OTP request found');
@@ -204,32 +174,22 @@ export class OtpService {
   }
 
   /**
-   * Ensures that the mobile number has not exceeded OTP request limits.
+   * Verifies whether another OTP request is currently allowed.
    *
-   * Two independent protections are applied:
+   * Two limits are enforced:
    *
-   * 1. A short cooldown between consecutive requests.
-   * 2. A maximum number of requests inside a rolling time window.
+   * 1. A short cooldown after the latest request.
+   * 2. A maximum number of requests within a rolling time window.
    *
    * @param mobile Normalized mobile number.
-   *
-   * @throws HttpException When a rate limit is exceeded.
-   *
-   * @private
+   * @throws HttpException When either rate limit is exceeded.
    */
   private async assertRequestAllowed(mobile: string): Promise<void> {
     const now = Date.now();
 
-    /**
-     * Check the most recent OTP request.
-     */
     const latestRequest = await this.otpRepository.findOne({
-      where: {
-        mobile,
-      },
-      order: {
-        createdAt: 'DESC',
-      },
+      where: { mobile },
+      order: { createdAt: 'DESC' },
     });
 
     if (latestRequest) {
@@ -247,19 +207,12 @@ export class OtpService {
       }
     }
 
-    /**
-     * Count all OTP requests created during the rolling window.
-     */
     const windowStart = new Date(now - this.requestWindowMs);
 
     const requestCount = await this.otpRepository
       .createQueryBuilder('otp')
-      .where('otp.mobile = :mobile', {
-        mobile,
-      })
-      .andWhere('otp.created_at >= :windowStart', {
-        windowStart,
-      })
+      .where('otp.mobile = :mobile', { mobile })
+      .andWhere('otp.created_at >= :windowStart', { windowStart })
       .getCount();
 
     if (requestCount >= this.maxRequestsPerWindow) {
@@ -273,23 +226,17 @@ export class OtpService {
   /**
    * Invalidates all currently active OTP requests for a mobile number.
    *
-   * Purpose is intentionally not part of this query because the backend
-   * treats the latest OTP as the only active authentication challenge.
+   * Only the `usedAt` state is changed; OTP records remain available
+   * for auditing and rate-limit calculations.
    *
    * @param mobile Normalized mobile number.
-   *
-   * @private
    */
   private async invalidateActiveOtps(mobile: string): Promise<void> {
     await this.otpRepository
       .createQueryBuilder()
       .update(OtpRequest)
-      .set({
-        usedAt: new Date(),
-      })
-      .where('mobile = :mobile', {
-        mobile,
-      })
+      .set({ usedAt: new Date() })
+      .where('mobile = :mobile', { mobile })
       .andWhere('used_at IS NULL')
       .execute();
   }
@@ -297,9 +244,7 @@ export class OtpService {
   /**
    * Generates a cryptographically secure six-digit OTP.
    *
-   * @returns Six-digit OTP code.
-   *
-   * @private
+   * @returns Six-digit numeric OTP.
    */
   private generateCode(): string {
     return randomInt(100000, 1000000).toString();
