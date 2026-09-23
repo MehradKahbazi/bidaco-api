@@ -128,7 +128,7 @@ export class AuthService {
         const accountRepository = manager.getRepository(AuthAccount);
 
         const newUser = userRepository.create({
-          mobile,
+          mobile: mobile || null,
           email,
           firstName: dto.firstName?.trim() || null,
           lastName: dto.lastName?.trim() || null,
