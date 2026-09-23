@@ -404,7 +404,7 @@ export class AuthService {
     } catch (error: unknown) {
       if (this.isUniqueConstraintViolation(error)) {
         throw new ConflictException(
-          'حساب گوگل یا ایمیل واردشده هم‌زمان توسط درخواست دیگری ثبت شده است',
+          'امکان ایجاد حساب با اطلاعات واردشده وجود ندارد',
         );
       }
 
