@@ -32,6 +32,7 @@ import { LinkGoogleAccountDto } from './dto/link-google-account.dto';
  * - Password-based registration
  * - Password-based login
  * - Google authentication
+ * - Google account linking
  * - Mobile OTP authentication
  * - Retrieving the current authenticated user
  *
