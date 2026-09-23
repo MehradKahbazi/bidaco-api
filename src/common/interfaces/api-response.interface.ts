@@ -1,18 +1,21 @@
 /**
- * Standard successful response envelope produced by the response interceptor.
+ * Standard successful API response envelope.
+ *
+ * @template T Type of the response data.
  */
 export interface ApiResponse<T = unknown> {
+  /**
+   * Indicates whether the request completed successfully.
+   */
   success: true;
-  data: T;
-  meta: unknown | null;
-}
 
-/**
- * Metadata returned with paginated resources.
- */
-export interface PaginationMeta {
-  page: number;
-  limit: number;
-  total: number;
-  totalPages: number;
+  /**
+   * Response payload.
+   */
+  data: T;
+
+  /**
+   * Optional response metadata.
+   */
+  meta: unknown;
 }
