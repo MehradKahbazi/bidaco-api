@@ -4,9 +4,9 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { QueryFailedError, Repository } from 'typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
+import { QueryFailedError, Repository } from 'typeorm';
 
 import { User } from '../users/entities/user.entity';
 import { UserStatus } from '../users/enums/user-status.enum';
@@ -14,6 +14,7 @@ import { UserStatus } from '../users/enums/user-status.enum';
 import { AuthAccount, AuthProvider } from './entities/auth-account.entity';
 
 import { OtpPurpose } from './enums/otp-purpose.enum';
+import { AuthMethod } from './enums/auth-method.enum';
 
 import { RegisterPasswordDto } from './dto/register-password.dto';
 import { LoginPasswordDto } from './dto/login-password.dto';
@@ -28,35 +29,41 @@ import { HashingService } from '../common/security/hashing.service';
 import { TransactionService } from '../common/database/transaction.service';
 
 import { JwtPayload } from './interfaces/jwt-payload.interface';
+import { AuthPolicyService } from './services/auth-policy.service';
 
 /**
- * Coordinates credential authentication, external identity login,
- * OTP authentication flows, account persistence, and access-token issuance.
+ * Coordinates application authentication flows.
  *
- * The authentication system is stateless and uses JWT access tokens.
+ * Supported authentication methods include:
  *
- * OTP authentication automatically determines its purpose on the server:
+ * - password authentication,
+ * - mobile OTP authentication,
+ * - Google authentication,
+ * - authenticated Google account linking,
+ * - JWT access-token issuance.
  *
- * - Existing mobile number → LOGIN
- * - Unknown mobile number → REGISTER
+ * Authentication method availability is delegated to `AuthPolicyService`,
+ * allowing administrators to control which methods are available for
+ * registration and login.
  *
- * The client never supplies the OTP purpose.
+ * JWT authentication remains stateless.
  *
  * @class AuthService
  */
 @Injectable()
 export class AuthService {
   /**
-   * Creates an instance of AuthService.
+   * Creates the authentication service.
    *
    * @param userRepository Repository used to access users.
-   * @param authAccountRepository Repository used to access authentication accounts.
+   * @param authAccountRepository Repository used to access provider accounts.
    * @param jwtService Service responsible for JWT creation.
    * @param hashingService Service responsible for password and OTP hashing.
    * @param otpService Service responsible for OTP generation and verification.
-   * @param googleAuthProvider Provider responsible for Google credential verification.
+   * @param googleAuthProvider Service responsible for Google credential
+   * verification.
    * @param transactionService Shared database transaction service.
-   * @param configService Application configuration service.
+   * @param authPolicyService Authentication-method policy service.
    */
   constructor(
     @InjectRepository(User)
@@ -74,35 +81,41 @@ export class AuthService {
     private readonly googleAuthProvider: GoogleAuthProvider,
 
     private readonly transactionService: TransactionService,
+
+    private readonly authPolicyService: AuthPolicyService,
   ) {}
 
   /**
-   * Registers a new user using a password-based authentication account.
+   * Registers a new user using password authentication.
    *
-   * A user may register with either a mobile number or an email address.
-   * The initial lookup provides a fast conflict response, while the database
-   * unique constraints remain the final protection against concurrent
-   * registrations.
+   * At least one of mobile or email must be supplied.
    *
    * @param dto Password registration data.
-   * @returns Authentication result containing the new user and JWT access token.
-   * @throws BadRequestException When neither mobile nor email is provided.
-   * @throws ConflictException When the identifier is already registered,
-   * including concurrent duplicate-registration attempts.
+   * @returns Authentication response containing the JWT and user.
+   *
+   * @throws BadRequestException When neither mobile nor email is supplied.
+   * @throws ConflictException When the identifier is already registered.
    */
   async registerPassword(dto: RegisterPasswordDto) {
+    await this.authPolicyService.assertRegistrationMethodEnabled(
+      AuthMethod.PASSWORD,
+    );
+
     const mobile = this.normalizeMobile(dto.mobile);
+
     const email = this.normalizeEmail(dto.email);
 
     if (!mobile && !email) {
-      throw new BadRequestException('Either mobile or email is required');
+      throw new BadRequestException(
+        'حداقل یکی از شماره موبایل یا ایمیل الزامی است',
+      );
     }
 
     const existingUser = await this.findUserByIdentifier(mobile, email);
 
     if (existingUser) {
       throw new ConflictException(
-        'An account already exists with this mobile or email',
+        'حسابی با این شماره موبایل یا ایمیل از قبل وجود دارد',
       );
     }
 
@@ -111,6 +124,7 @@ export class AuthService {
     try {
       const user = await this.transactionService.run(async (manager) => {
         const userRepository = manager.getRepository(User);
+
         const accountRepository = manager.getRepository(AuthAccount);
 
         const newUser = userRepository.create({
@@ -138,7 +152,7 @@ export class AuthService {
     } catch (error: unknown) {
       if (this.isUniqueConstraintViolation(error)) {
         throw new ConflictException(
-          'An account already exists with this mobile or email',
+          'حسابی با این شماره موبایل یا ایمیل از قبل وجود دارد',
         );
       }
 
@@ -147,31 +161,37 @@ export class AuthService {
   }
 
   /**
-   * Authenticates a user using a password.
+   * Authenticates a user using password credentials.
    *
-   * Exactly one identifier, mobile or email, must be supplied.
+   * Exactly one identifier must be supplied.
    *
    * @param dto Password login credentials.
-   * @returns Authentication response containing a JWT access token and user.
+   * @returns Authentication response containing the JWT and user.
    *
    * @throws BadRequestException When zero or multiple identifiers are supplied.
-   * @throws UnauthorizedException When credentials are invalid or the user is inactive.
+   * @throws UnauthorizedException When credentials are invalid.
    */
   async loginPassword(dto: LoginPasswordDto) {
+    await this.authPolicyService.assertLoginMethodEnabled(AuthMethod.PASSWORD);
+
     const mobile = this.normalizeMobile(dto.mobile);
+
     const email = this.normalizeEmail(dto.email);
 
-    const hasMobile = !!mobile;
-    const hasEmail = !!email;
+    const hasMobile = Boolean(mobile);
+
+    const hasEmail = Boolean(email);
 
     if ((hasMobile && hasEmail) || (!hasMobile && !hasEmail)) {
-      throw new BadRequestException('Provide exactly one of mobile or email');
+      throw new BadRequestException(
+        'دقیقاً یکی از شماره موبایل یا ایمیل را وارد کنید',
+      );
     }
 
     const user = await this.findUserByIdentifier(mobile, email);
 
     if (!user) {
-      throw new UnauthorizedException('Invalid credentials');
+      throw new UnauthorizedException('اطلاعات ورود نادرست است');
     }
 
     this.assertUserActive(user);
@@ -184,7 +204,7 @@ export class AuthService {
     });
 
     if (!account || !account.passwordHash) {
-      throw new UnauthorizedException('Invalid credentials');
+      throw new UnauthorizedException('اطلاعات ورود نادرست است');
     }
 
     const valid = await this.hashingService.verify(
@@ -193,28 +213,21 @@ export class AuthService {
     );
 
     if (!valid) {
-      throw new UnauthorizedException('Invalid credentials');
+      throw new UnauthorizedException('اطلاعات ورود نادرست است');
     }
 
     return this.buildAuthResponse(user);
   }
 
   /**
-   * Starts a mobile OTP authentication flow.
+   * Requests a mobile OTP for either login or registration.
    *
-   * The authentication purpose is determined automatically by the backend:
+   * The authentication purpose is determined from the existence of the user.
+   * Login and registration are checked independently against the current
+   * authentication policy.
    *
-   * - Existing user → LOGIN
-   * - Non-existing user → REGISTER
-   *
-   * The client is never allowed to choose the authentication purpose.
-   *
-   * @param dto Mobile OTP request data.
-   * @returns OTP expiration timestamp.
-   *
-   * @throws ConflictException When the existing-user state conflicts with
-   * the requested authentication flow.
-   * @throws UnauthorizedException When an existing user is inactive.
+   * @param dto Mobile number used for the OTP flow.
+   * @returns OTP request result.
    */
   async requestOtp(dto: RequestOtpDto) {
     const mobile = this.normalizeMobile(dto.mobile);
@@ -225,63 +238,58 @@ export class AuthService {
       },
     });
 
-    /**
-     * Determine the OTP purpose entirely on the server.
-     */
-    const purpose = existingUser ? OtpPurpose.LOGIN : OtpPurpose.REGISTER;
-
-    /**
-     * Existing users must be active before a login OTP can be issued.
-     */
     if (existingUser) {
+      await this.authPolicyService.assertLoginMethodEnabled(AuthMethod.OTP);
+
       this.assertUserActive(existingUser);
+
+      return this.otpService.requestOtp(mobile, OtpPurpose.LOGIN);
     }
 
-    return this.otpService.requestOtp(mobile, purpose);
+    await this.authPolicyService.assertRegistrationMethodEnabled(
+      AuthMethod.OTP,
+    );
+
+    return this.otpService.requestOtp(mobile, OtpPurpose.REGISTER);
   }
 
   /**
-   * Verifies a mobile OTP and completes either registration or login.
+   * Verifies a mobile OTP and completes registration or login.
    *
-   * The OTP purpose is resolved from the OTP record stored in the database.
-   * The client does not provide or control the purpose.
+   * OTP verification and account creation are executed in the same
+   * transaction. If any subsequent authentication step fails, OTP
+   * consumption is rolled back.
    *
-   * @param dto Mobile OTP verification data.
-   * @returns Authentication response containing a JWT access token and user.
-   *
-   * @throws UnauthorizedException When the user cannot be authenticated.
-   * @throws ConflictException When an OTP registration races with another
-   * account creation.
+   * @param dto OTP verification data.
+   * @returns Authentication response containing JWT and user.
    */
   async verifyOtp(dto: VerifyOtpDto) {
     const mobile = this.normalizeMobile(dto.mobile);
 
     return this.transactionService.run(async (manager) => {
-      /**
-       * OtpService finds the latest active OTP and determines its purpose
-       * from the persisted OTP record.
-       */
       const otp = await this.otpService.verifyOtp(manager, mobile, dto.code);
+
+      if (otp.purpose === OtpPurpose.LOGIN) {
+        await this.authPolicyService.assertLoginMethodEnabled(AuthMethod.OTP);
+      } else {
+        await this.authPolicyService.assertRegistrationMethodEnabled(
+          AuthMethod.OTP,
+        );
+      }
 
       const userRepository = manager.getRepository(User);
 
-      /**
-       * Registration flow.
-       *
-       * The OTP itself acts as the authentication mechanism, so an
-       * AuthAccount is not created here.
-       */
       if (otp.purpose === OtpPurpose.REGISTER) {
         const existingUser = await userRepository.findOne({
           where: {
             mobile,
           },
-          withDeleted: false,
+          withDeleted: true,
         });
 
         if (existingUser) {
           throw new ConflictException(
-            'An account already exists with this mobile',
+            'حسابی با این شماره موبایل از قبل وجود دارد',
           );
         }
 
@@ -292,16 +300,21 @@ export class AuthService {
           lastName: null,
         });
 
-        const savedUser = await userRepository.save(user);
+        try {
+          const savedUser = await userRepository.save(user);
 
-        return this.buildAuthResponse(savedUser);
+          return this.buildAuthResponse(savedUser);
+        } catch (error: unknown) {
+          if (this.isUniqueConstraintViolation(error)) {
+            throw new ConflictException(
+              'حسابی با این شماره موبایل از قبل وجود دارد',
+            );
+          }
+
+          throw error;
+        }
       }
 
-      /**
-       * Login flow.
-       *
-       * The user must still exist and remain active when the OTP is consumed.
-       */
       const user = await userRepository.findOne({
         where: {
           mobile,
@@ -309,7 +322,7 @@ export class AuthService {
       });
 
       if (!user) {
-        throw new UnauthorizedException('User not found');
+        throw new UnauthorizedException('اطلاعات احراز هویت نادرست است');
       }
 
       this.assertUserActive(user);
@@ -321,29 +334,19 @@ export class AuthService {
   /**
    * Authenticates a user using a verified Google identity.
    *
-   * If the Google account is already linked to an application user, that user
-   * is authenticated directly.
+   * Existing Google accounts are authenticated directly.
    *
-   * If the Google account is not linked yet, the verified Google email is
-   * checked against existing users. Automatic account linking is intentionally
-   * avoided when the email already belongs to another authentication flow.
-   *
-   * User and Google authentication-account creation are performed inside a
-   * transaction to prevent partial account creation.
-   *
-   * Database unique constraints remain the final protection against concurrent
-   * account-creation requests.
+   * If the Google email already belongs to another application account,
+   * automatic linking is deliberately rejected. The user must first
+   * authenticate with the existing account and explicitly link Google
+   * through the account-linking flow.
    *
    * @param dto Google authentication credential.
-   * @returns Authentication result containing the user and JWT access token.
-   *
-   * @throws UnauthorizedException When the Google identity is invalid or the
-   * associated user is inactive.
-   *
-   * @throws ConflictException When the Google email already belongs to an
-   * existing account or a concurrent request creates the same account first.
+   * @returns Authentication response containing JWT and user.
    */
   async googleLogin(dto: GoogleLoginDto) {
+    await this.authPolicyService.assertLoginMethodEnabled(AuthMethod.GOOGLE);
+
     const googleUser = await this.googleAuthProvider.verify(dto.credential);
 
     const existingAccount = await this.authAccountRepository.findOne({
@@ -377,6 +380,7 @@ export class AuthService {
     try {
       const user = await this.transactionService.run(async (manager) => {
         const userRepository = manager.getRepository(User);
+
         const accountRepository = manager.getRepository(AuthAccount);
 
         const newUser = userRepository.create({
@@ -413,12 +417,88 @@ export class AuthService {
   }
 
   /**
-   * Returns the active user associated with an authenticated user ID.
+   * Links a verified Google account to the currently authenticated user.
+   *
+   * This operation requires an authenticated user and explicit user action.
+   * Google accounts are never automatically linked based only on matching
+   * email addresses.
+   *
+   * @param userId Authenticated application user ID.
+   * @param credential Google ID token.
+   * @returns Result describing the successful account link.
+   *
+   * @throws UnauthorizedException When the current user does not exist
+   * or is inactive.
+   * @throws ConflictException When the Google account is already linked.
+   */
+  async linkGoogleAccount(userId: number, credential: string) {
+    const user = await this.userRepository.findOne({
+      where: {
+        id: userId,
+      },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('کاربر پیدا نشد');
+    }
+
+    this.assertUserActive(user);
+
+    const googleUser = await this.googleAuthProvider.verify(credential);
+
+    const existingAccount = await this.authAccountRepository.findOne({
+      where: {
+        provider: AuthProvider.GOOGLE,
+        providerAccountId: googleUser.providerAccountId,
+      },
+    });
+
+    if (existingAccount) {
+      if (existingAccount.userId === user.id) {
+        throw new ConflictException(
+          'این حساب گوگل از قبل به حساب شما متصل است',
+        );
+      }
+
+      throw new ConflictException(
+        'این حساب گوگل قبلاً به کاربر دیگری متصل شده است',
+      );
+    }
+
+    try {
+      const account = this.authAccountRepository.create({
+        userId: user.id,
+        provider: AuthProvider.GOOGLE,
+        providerAccountId: googleUser.providerAccountId,
+        passwordHash: null,
+      });
+
+      await this.authAccountRepository.save(account);
+
+      return {
+        linked: true,
+        provider: AuthProvider.GOOGLE,
+      };
+    } catch (error: unknown) {
+      if (this.isUniqueConstraintViolation(error)) {
+        throw new ConflictException(
+          'این حساب گوگل در حال حاضر به یک حساب کاربری متصل است',
+        );
+      }
+
+      throw error;
+    }
+  }
+
+  /**
+   * Returns the authenticated user's current profile.
+   *
+   * The user is loaded from the database so that inactive or deleted
+   * accounts cannot continue using protected application flows solely
+   * because they possess an otherwise valid JWT.
    *
    * @param userId Authenticated user ID.
    * @returns Serialized user information.
-   *
-   * @throws UnauthorizedException When the user does not exist or is inactive.
    */
   async me(userId: number) {
     const user = await this.userRepository.findOne({
@@ -428,7 +508,7 @@ export class AuthService {
     });
 
     if (!user) {
-      throw new UnauthorizedException('User not found');
+      throw new UnauthorizedException('کاربر پیدا نشد');
     }
 
     this.assertUserActive(user);
@@ -457,7 +537,7 @@ export class AuthService {
   /**
    * Issues a stateless JWT access token.
    *
-   * @param user User receiving the access token.
+   * @param user User represented by the token.
    * @returns Signed JWT access token.
    */
   private async issueAccessToken(user: User): Promise<string> {
@@ -473,10 +553,11 @@ export class AuthService {
   /**
    * Serializes a user for authentication responses.
    *
-   * Sensitive authentication fields are intentionally excluded.
+   * Authentication-provider credentials and sensitive persistence fields
+   * are intentionally excluded.
    *
    * @param user User entity.
-   * @returns Public user representation.
+   * @returns Safe public user representation.
    */
   private serializeUser(user: User) {
     return {
@@ -498,7 +579,7 @@ export class AuthService {
    */
   private assertUserActive(user: User): void {
     if (user.status !== UserStatus.ACTIVE) {
-      throw new UnauthorizedException('User account is not active');
+      throw new UnauthorizedException('حساب کاربری فعال نیست');
     }
   }
 
@@ -553,7 +634,9 @@ export class AuthService {
       return null;
     }
 
-    return email.trim().toLowerCase();
+    const normalized = email.trim().toLowerCase();
+
+    return normalized || null;
   }
 
   /**
