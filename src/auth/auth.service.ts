@@ -4,10 +4,9 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { QueryFailedError } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
-import { Repository } from 'typeorm';
 
 import { User } from '../users/entities/user.entity';
 import { UserStatus } from '../users/enums/user-status.enum';
@@ -78,20 +77,18 @@ export class AuthService {
   ) {}
 
   /**
-   * Registers a new user using a password.
+   * Registers a new user using a password-based authentication account.
    *
-   * At least one identifier, mobile or email, must be supplied.
-   *
-   * The database unique constraints remain the final protection against
-   * concurrent duplicate registrations. Database unique violations are
-   * translated into a client-safe conflict response.
+   * A user may register with either a mobile number or an email address.
+   * The initial lookup provides a fast conflict response, while the database
+   * unique constraints remain the final protection against concurrent
+   * registrations.
    *
    * @param dto Password registration data.
-   * @returns Authentication response containing a JWT access token and user.
-   *
-   * @throws BadRequestException When neither mobile nor email is supplied.
-   * @throws ConflictException When an account already exists or a concurrent
-   * registration violates a unique identifier constraint.
+   * @returns Authentication result containing the new user and JWT access token.
+   * @throws BadRequestException When neither mobile nor email is provided.
+   * @throws ConflictException When the identifier is already registered,
+   * including concurrent duplicate-registration attempts.
    */
   async registerPassword(dto: RegisterPasswordDto) {
     const mobile = this.normalizeMobile(dto.mobile);
@@ -138,7 +135,7 @@ export class AuthService {
       });
 
       return this.buildAuthResponse(user);
-    } catch (error) {
+    } catch (error: unknown) {
       if (this.isUniqueConstraintViolation(error)) {
         throw new ConflictException(
           'An account already exists with this mobile or email',
@@ -534,14 +531,14 @@ export class AuthService {
   }
 
   /**
-   * Determines whether a database error represents a unique constraint
+   * Determines whether a database error represents a MySQL duplicate-key
    * violation.
    *
-   * MySQL reports duplicate-key violations using error code `ER_DUP_ENTRY`
-   * (`1062`). The check also supports TypeORM's QueryFailedError wrapper.
+   * MySQL reports duplicate unique-key violations using `ER_DUP_ENTRY`
+   * and numeric error code `1062`.
    *
-   * @param error Unknown error thrown by the database operation.
-   * @returns `true` when the error represents a duplicate unique value.
+   * @param error Error thrown by the database driver.
+   * @returns `true` when the error represents a duplicate-key violation.
    */
   private isUniqueConstraintViolation(error: unknown): boolean {
     if (!(error instanceof QueryFailedError)) {
