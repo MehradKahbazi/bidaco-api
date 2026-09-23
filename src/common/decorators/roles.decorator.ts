@@ -1,30 +1,27 @@
-import { SetMetadata, CustomDecorator } from '@nestjs/common';
+import { CustomDecorator, SetMetadata } from '@nestjs/common';
+
+import { UserRole } from '../../users/enums/user-role.enum';
 
 /**
- * Metadata key used to identify routes that do not require JWT
- * authentication.
+ * Metadata key used by the roles authorization guard.
  */
-export const IS_PUBLIC_KEY = 'isPublic';
+export const ROLES_KEY = 'roles';
 
 /**
- * Marks a controller or route as publicly accessible.
+ * Restricts access to users having at least one of the specified roles.
  *
- * Routes decorated with `@Public()` bypass the global
- * `JwtAuthGuard`.
- *
- * This decorator does not disable other global guards unless those
- * guards explicitly respect the same metadata.
- *
- * @returns NestJS custom decorator containing public-route metadata.
+ * @param roles Roles allowed to access the decorated route or controller.
+ * @returns NestJS custom decorator containing the required roles metadata.
  *
  * @example
  * ```ts
- * @Public()
- * @Post('login')
- * login() {
+ * @Roles(UserRole.ADMIN)
+ * @Get()
+ * findAll() {
  *   // ...
  * }
  * ```
  */
-export const Public = (): CustomDecorator<typeof IS_PUBLIC_KEY> =>
-  SetMetadata(IS_PUBLIC_KEY, true);
+export const Roles = (
+  ...roles: UserRole[]
+): CustomDecorator<typeof ROLES_KEY> => SetMetadata(ROLES_KEY, roles);
