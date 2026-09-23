@@ -4,6 +4,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { QueryFailedError } from 'typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
 import { Repository } from 'typeorm';
@@ -81,11 +82,16 @@ export class AuthService {
    *
    * At least one identifier, mobile or email, must be supplied.
    *
+   * The database unique constraints remain the final protection against
+   * concurrent duplicate registrations. Database unique violations are
+   * translated into a client-safe conflict response.
+   *
    * @param dto Password registration data.
    * @returns Authentication response containing a JWT access token and user.
    *
    * @throws BadRequestException When neither mobile nor email is supplied.
-   * @throws ConflictException When an account already exists.
+   * @throws ConflictException When an account already exists or a concurrent
+   * registration violates a unique identifier constraint.
    */
   async registerPassword(dto: RegisterPasswordDto) {
     const mobile = this.normalizeMobile(dto.mobile);
@@ -105,32 +111,42 @@ export class AuthService {
 
     const passwordHash = await this.hashingService.hash(dto.password);
 
-    const user = await this.transactionService.run(async (manager) => {
-      const userRepository = manager.getRepository(User);
-      const accountRepository = manager.getRepository(AuthAccount);
+    try {
+      const user = await this.transactionService.run(async (manager) => {
+        const userRepository = manager.getRepository(User);
+        const accountRepository = manager.getRepository(AuthAccount);
 
-      const newUser = userRepository.create({
-        mobile,
-        email,
-        firstName: dto.firstName?.trim() || null,
-        lastName: dto.lastName?.trim() || null,
+        const newUser = userRepository.create({
+          mobile,
+          email,
+          firstName: dto.firstName?.trim() || null,
+          lastName: dto.lastName?.trim() || null,
+        });
+
+        const savedUser = await userRepository.save(newUser);
+
+        const account = accountRepository.create({
+          userId: savedUser.id,
+          provider: AuthProvider.PASSWORD,
+          providerAccountId: null,
+          passwordHash,
+        });
+
+        await accountRepository.save(account);
+
+        return savedUser;
       });
 
-      const savedUser = await userRepository.save(newUser);
+      return this.buildAuthResponse(user);
+    } catch (error) {
+      if (this.isUniqueConstraintViolation(error)) {
+        throw new ConflictException(
+          'An account already exists with this mobile or email',
+        );
+      }
 
-      const account = accountRepository.create({
-        userId: savedUser.id,
-        provider: AuthProvider.PASSWORD,
-        providerAccountId: null,
-        passwordHash,
-      });
-
-      await accountRepository.save(account);
-
-      return savedUser;
-    });
-
-    return this.buildAuthResponse(user);
+      throw error;
+    }
   }
 
   /**
@@ -515,5 +531,28 @@ export class AuthService {
     }
 
     return email.trim().toLowerCase();
+  }
+
+  /**
+   * Determines whether a database error represents a unique constraint
+   * violation.
+   *
+   * MySQL reports duplicate-key violations using error code `ER_DUP_ENTRY`
+   * (`1062`). The check also supports TypeORM's QueryFailedError wrapper.
+   *
+   * @param error Unknown error thrown by the database operation.
+   * @returns `true` when the error represents a duplicate unique value.
+   */
+  private isUniqueConstraintViolation(error: unknown): boolean {
+    if (!(error instanceof QueryFailedError)) {
+      return false;
+    }
+
+    const driverError = error.driverError as {
+      code?: string | number;
+      errno?: number;
+    };
+
+    return driverError.code === 'ER_DUP_ENTRY' || driverError.errno === 1062;
   }
 }
