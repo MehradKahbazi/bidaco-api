@@ -265,6 +265,31 @@ export class AuthController {
   }
 
   /**
+   * Returns the authentication methods currently available to clients.
+   *
+   * This endpoint is public because unauthenticated clients need to know
+   * which authentication options are currently available before starting
+   * an authentication flow.
+   *
+   * @returns Current authentication method availability.
+   */
+  @Get('methods')
+  @Public()
+  @ApiOperation({
+    summary: 'Get authentication methods',
+    description:
+      'Returns the authentication methods currently enabled for login and registration.',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description:
+      'Current authentication method availability returned successfully.',
+  })
+  getAuthenticationMethods() {
+    return this.authService.getAuthenticationMethods();
+  }
+
+  /**
    * Returns the currently authenticated user.
    *
    * The JWT access token is validated by the global JwtAuthGuard before
