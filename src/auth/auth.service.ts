@@ -321,11 +321,27 @@ export class AuthService {
   /**
    * Authenticates a user using a verified Google identity.
    *
-   * @param dto Google authentication credential.
-   * @returns Authentication response containing a JWT access token and user.
+   * If the Google account is already linked to an application user, that user
+   * is authenticated directly.
    *
-   * @throws ConflictException When the Google identity conflicts with
-   * an existing email-based account.
+   * If the Google account is not linked yet, the verified Google email is
+   * checked against existing users. Automatic account linking is intentionally
+   * avoided when the email already belongs to another authentication flow.
+   *
+   * User and Google authentication-account creation are performed inside a
+   * transaction to prevent partial account creation.
+   *
+   * Database unique constraints remain the final protection against concurrent
+   * account-creation requests.
+   *
+   * @param dto Google authentication credential.
+   * @returns Authentication result containing the user and JWT access token.
+   *
+   * @throws UnauthorizedException When the Google identity is invalid or the
+   * associated user is inactive.
+   *
+   * @throws ConflictException When the Google email already belongs to an
+   * existing account or a concurrent request creates the same account first.
    */
   async googleLogin(dto: GoogleLoginDto) {
     const googleUser = await this.googleAuthProvider.verify(dto.credential);
@@ -354,36 +370,46 @@ export class AuthService {
 
     if (existingEmailUser) {
       throw new ConflictException(
-        'An account already exists with this email. Sign in using the existing method and link Google from your account.',
+        'حسابی با این ایمیل وجود دارد. لطفاً با روش ورود قبلی وارد شوید و سپس حساب گوگل را متصل کنید',
       );
     }
 
-    const user = await this.transactionService.run(async (manager) => {
-      const userRepository = manager.getRepository(User);
-      const accountRepository = manager.getRepository(AuthAccount);
+    try {
+      const user = await this.transactionService.run(async (manager) => {
+        const userRepository = manager.getRepository(User);
+        const accountRepository = manager.getRepository(AuthAccount);
 
-      const newUser = userRepository.create({
-        mobile: null,
-        email: googleUser.email,
-        firstName: googleUser.firstName,
-        lastName: googleUser.lastName,
+        const newUser = userRepository.create({
+          mobile: null,
+          email: googleUser.email,
+          firstName: googleUser.firstName,
+          lastName: googleUser.lastName,
+        });
+
+        const savedUser = await userRepository.save(newUser);
+
+        const account = accountRepository.create({
+          userId: savedUser.id,
+          provider: AuthProvider.GOOGLE,
+          providerAccountId: googleUser.providerAccountId,
+          passwordHash: null,
+        });
+
+        await accountRepository.save(account);
+
+        return savedUser;
       });
 
-      const savedUser = await userRepository.save(newUser);
+      return this.buildAuthResponse(user);
+    } catch (error: unknown) {
+      if (this.isUniqueConstraintViolation(error)) {
+        throw new ConflictException(
+          'حساب گوگل یا ایمیل واردشده هم‌زمان توسط درخواست دیگری ثبت شده است',
+        );
+      }
 
-      const account = accountRepository.create({
-        userId: savedUser.id,
-        provider: AuthProvider.GOOGLE,
-        providerAccountId: googleUser.providerAccountId,
-        passwordHash: null,
-      });
-
-      await accountRepository.save(account);
-
-      return savedUser;
-    });
-
-    return this.buildAuthResponse(user);
+      throw error;
+    }
   }
 
   /**
