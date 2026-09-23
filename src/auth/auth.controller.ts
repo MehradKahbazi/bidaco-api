@@ -1,4 +1,11 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Post,
+} from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -27,7 +34,10 @@ import { VerifyOtpDto } from './dto/verify-otp.dto';
  * - Mobile OTP authentication
  * - Retrieving the current authenticated user
  *
- * All authentication endpoints except `GET /auth/me` are publicly accessible.
+ * Authentication routes are protected globally by JwtAuthGuard unless
+ * explicitly marked with the `@Public()` decorator.
+ *
+ * The authentication architecture is stateless and uses JWT access tokens.
  *
  * @class AuthController
  */
@@ -45,8 +55,9 @@ export class AuthController {
    * Registers a new user using password authentication.
    *
    * The user can register using either a mobile number or an email address.
-   * The authentication service creates the user account and returns
-   * the authentication result.
+   * At least one identifier is required.
+   *
+   * A successful registration returns a JWT access token.
    *
    * @param dto Password registration data.
    * @returns Authentication result containing the newly registered user
@@ -64,15 +75,15 @@ export class AuthController {
     description: 'Password registration credentials.',
   })
   @ApiResponse({
-    status: 201,
+    status: HttpStatus.CREATED,
     description: 'User registered successfully.',
   })
   @ApiResponse({
-    status: 400,
+    status: HttpStatus.BAD_REQUEST,
     description: 'Invalid registration data.',
   })
   @ApiResponse({
-    status: 409,
+    status: HttpStatus.CONFLICT,
     description:
       'A user with the supplied mobile number or email already exists.',
   })
@@ -92,6 +103,7 @@ export class AuthController {
    */
   @Post('login')
   @Public()
+  @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Login with password',
     description:
@@ -102,16 +114,16 @@ export class AuthController {
     description: 'Password authentication credentials.',
   })
   @ApiResponse({
-    status: 201,
+    status: HttpStatus.OK,
     description: 'User authenticated successfully.',
   })
   @ApiResponse({
-    status: 400,
+    status: HttpStatus.BAD_REQUEST,
     description: 'Invalid login credentials format.',
   })
   @ApiResponse({
-    status: 401,
-    description: 'Invalid credentials or blocked user account.',
+    status: HttpStatus.UNAUTHORIZED,
+    description: 'Invalid credentials or inactive user account.',
   })
   login(@Body() dto: LoginPasswordDto) {
     return this.authService.loginPassword(dto);
@@ -120,7 +132,8 @@ export class AuthController {
   /**
    * Authenticates or registers a user using a Google credential.
    *
-   * The submitted Google credential is verified by the authentication service.
+   * The submitted Google credential is verified by the authentication
+   * provider before an application account is created or authenticated.
    *
    * @param dto Google authentication credential.
    * @returns Authentication result containing the authenticated user
@@ -128,6 +141,7 @@ export class AuthController {
    */
   @Post('google')
   @Public()
+  @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Login with Google',
     description:
@@ -138,16 +152,21 @@ export class AuthController {
     description: 'Google authentication credential.',
   })
   @ApiResponse({
-    status: 201,
+    status: HttpStatus.OK,
     description: 'Google authentication completed successfully.',
   })
   @ApiResponse({
-    status: 400,
+    status: HttpStatus.BAD_REQUEST,
     description: 'Invalid Google credential.',
   })
   @ApiResponse({
-    status: 401,
+    status: HttpStatus.UNAUTHORIZED,
     description: 'Google credential verification failed.',
+  })
+  @ApiResponse({
+    status: HttpStatus.CONFLICT,
+    description:
+      'An existing account conflicts with the Google identity and must use the existing authentication method.',
   })
   googleLogin(@Body() dto: GoogleLoginDto) {
     return this.authService.googleLogin(dto);
@@ -156,31 +175,43 @@ export class AuthController {
   /**
    * Requests a one-time password for mobile authentication.
    *
-   * Depending on the requested purpose, the OTP can be used for:
-   * - New user registration
-   * - Existing user login
+   * The authentication purpose is determined automatically by the backend:
    *
-   * @param dto OTP request data.
-   * @returns Result of the OTP generation and delivery operation.
+   * - Existing mobile number → LOGIN
+   * - Unknown mobile number → REGISTER
+   *
+   * The client does not provide or control the OTP purpose.
+   *
+   * @param dto Mobile OTP request data.
+   * @returns OTP expiration timestamp.
    */
   @Post('otp/request')
   @Public()
   @ApiOperation({
     summary: 'Request OTP',
     description:
-      'Generates a one-time password for mobile registration or login.',
+      'Generates a one-time password for mobile registration or login. The authentication purpose is determined automatically by the backend.',
   })
   @ApiBody({
     type: RequestOtpDto,
-    description: 'Mobile number and OTP purpose.',
+    description: 'Mobile number used for OTP authentication.',
   })
   @ApiResponse({
-    status: 201,
+    status: HttpStatus.CREATED,
     description: 'OTP generated successfully.',
   })
   @ApiResponse({
-    status: 400,
+    status: HttpStatus.BAD_REQUEST,
     description: 'Invalid OTP request.',
+  })
+  @ApiResponse({
+    status: HttpStatus.TOO_MANY_REQUESTS,
+    description:
+      'OTP request rate limit exceeded. The client must wait before requesting another OTP.',
+  })
+  @ApiResponse({
+    status: HttpStatus.UNAUTHORIZED,
+    description: 'Existing user account is inactive.',
   })
   requestOtp(@Body() dto: RequestOtpDto) {
     return this.authService.requestOtp(dto);
@@ -189,16 +220,14 @@ export class AuthController {
   /**
    * Verifies a one-time password and authenticates the user.
    *
-   * A valid OTP must:
-   * - Match the requested mobile number.
-   * - Match the requested purpose.
-   * - Not be expired.
-   * - Not have been used previously.
-   * - Not have exceeded the maximum verification attempts.
+   * The OTP purpose is resolved from the persisted OTP request and is never
+   * supplied by the client.
    *
-   * A successful verification results in a JWT access token.
+   * A successful verification either:
+   * - registers a new user when the OTP purpose is REGISTER, or
+   * - authenticates an existing user when the OTP purpose is LOGIN.
    *
-   * @param dto OTP verification data.
+   * @param dto Mobile OTP verification data.
    * @returns Authentication result containing the authenticated user
    * and JWT access token.
    */
@@ -207,23 +236,29 @@ export class AuthController {
   @ApiOperation({
     summary: 'Verify OTP',
     description:
-      'Verifies a mobile OTP and authenticates or registers the user depending on the OTP purpose.',
+      'Verifies a mobile OTP and authenticates or registers the user according to the purpose stored with the OTP request.',
   })
   @ApiBody({
     type: VerifyOtpDto,
-    description: 'Mobile number, OTP code, and OTP purpose.',
+    description: 'Mobile number and six-digit OTP code.',
   })
   @ApiResponse({
-    status: 201,
+    status: HttpStatus.CREATED,
     description: 'OTP verified successfully and authentication completed.',
   })
   @ApiResponse({
-    status: 400,
+    status: HttpStatus.BAD_REQUEST,
     description: 'Invalid or expired OTP.',
   })
   @ApiResponse({
-    status: 401,
-    description: 'OTP verification failed or maximum attempts exceeded.',
+    status: HttpStatus.UNAUTHORIZED,
+    description:
+      'OTP verification failed, the user is inactive, or maximum attempts were exceeded.',
+  })
+  @ApiResponse({
+    status: HttpStatus.CONFLICT,
+    description:
+      'The OTP registration conflicts with an account created concurrently.',
   })
   verifyOtp(@Body() dto: VerifyOtpDto) {
     return this.authService.verifyOtp(dto);
@@ -232,27 +267,29 @@ export class AuthController {
   /**
    * Returns the currently authenticated user.
    *
-   * Requires a valid JWT access token.
+   * The JWT access token is validated by the global JwtAuthGuard before
+   * this handler executes. The `sub` claim identifies the user whose
+   * current database state is returned by AuthService.
    *
-   * @param user Authenticated user injected by the CurrentUser decorator.
-   * @returns The authenticated user payload.
+   * @param userId Authenticated user ID extracted from the JWT `sub` claim.
+   * @returns The current authenticated user.
    */
   @Get('me')
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Get current user',
     description:
-      'Returns the authenticated user associated with the supplied JWT access token.',
+      'Returns the current authenticated user associated with the supplied JWT access token.',
   })
   @ApiResponse({
-    status: 200,
+    status: HttpStatus.OK,
     description: 'Authenticated user returned successfully.',
   })
   @ApiResponse({
-    status: 401,
-    description: 'Missing, invalid, or expired access token.',
+    status: HttpStatus.UNAUTHORIZED,
+    description: 'Missing, invalid, expired, or inactive authentication.',
   })
-  me(@CurrentUser() user: unknown) {
-    return user;
+  me(@CurrentUser('sub') userId: number) {
+    return this.authService.me(userId);
   }
 }
