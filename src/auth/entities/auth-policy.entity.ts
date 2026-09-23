@@ -5,19 +5,17 @@ import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 /**
  * Stores application-wide authentication policies.
  *
- * The application currently uses a singleton record for these settings.
- * The record with ID `1` contains all authentication policy flags.
- *
- * Login and registration are intentionally controlled independently so
- * administrators can enable or disable each authentication method for
- * each flow.
+ * The application uses a singleton record with ID `1`.
+ * Each authentication method has independent login and registration
+ * switches so administrators can control the available authentication
+ * flows without changing application code.
  *
  * @class AuthPolicy
  */
 @Entity('auth_policies')
 export class AuthPolicy extends AppBaseEntity {
   /**
-   * Enables password-based login.
+   * Indicates whether password-based login is enabled.
    */
   @Column({
     name: 'password_login_enabled',
@@ -27,7 +25,7 @@ export class AuthPolicy extends AppBaseEntity {
   passwordLoginEnabled: boolean;
 
   /**
-   * Enables password-based registration.
+   * Indicates whether password-based registration is enabled.
    */
   @Column({
     name: 'password_register_enabled',
@@ -37,7 +35,7 @@ export class AuthPolicy extends AppBaseEntity {
   passwordRegisterEnabled: boolean;
 
   /**
-   * Enables mobile OTP login.
+   * Indicates whether OTP-based login is enabled.
    */
   @Column({
     name: 'otp_login_enabled',
@@ -47,7 +45,7 @@ export class AuthPolicy extends AppBaseEntity {
   otpLoginEnabled: boolean;
 
   /**
-   * Enables mobile OTP registration.
+   * Indicates whether OTP-based registration is enabled.
    */
   @Column({
     name: 'otp_register_enabled',
@@ -57,7 +55,7 @@ export class AuthPolicy extends AppBaseEntity {
   otpRegisterEnabled: boolean;
 
   /**
-   * Enables Google login.
+   * Indicates whether Google login is enabled.
    */
   @Column({
     name: 'google_login_enabled',
@@ -67,7 +65,7 @@ export class AuthPolicy extends AppBaseEntity {
   googleLoginEnabled: boolean;
 
   /**
-   * Enables Google registration.
+   * Indicates whether Google registration is enabled.
    */
   @Column({
     name: 'google_register_enabled',
