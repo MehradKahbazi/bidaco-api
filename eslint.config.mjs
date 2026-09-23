@@ -7,36 +7,31 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: [
-      'eslint.config.mjs',
-      'dist/**',
-      'node_modules/**',
-    ],
+    ignores: ['eslint.config.mjs', 'dist/**', 'node_modules/**'],
   },
 
   eslint.configs.recommended,
 
-  ...tseslint.configs.recommendedTypeChecked,
-
-  eslintPluginPrettierRecommended,
-
+  // Type-aware linting for application source files.
   {
+    files: ['src/**/*.ts'],
+
+    extends: [...tseslint.configs.recommendedTypeChecked],
+
     languageOptions: {
       globals: {
         ...globals.node,
         ...globals.jest,
       },
 
-      sourceType: 'commonjs',
+      sourceType: 'module',
 
       parserOptions: {
         projectService: true,
         tsconfigRootDir: import.meta.dirname,
       },
     },
-  },
 
-  {
     rules: {
       '@typescript-eslint/no-explicit-any': 'off',
 
@@ -47,7 +42,35 @@ export default tseslint.config(
       '@typescript-eslint/no-unsafe-return': 'off',
 
       '@typescript-eslint/no-unsafe-member-access': 'off',
+    },
+  },
 
+  // TypeScript parsing without type-aware linting for test files.
+  {
+    files: ['test/**/*.ts'],
+
+    languageOptions: {
+      parser: tseslint.parser,
+
+      parserOptions: {
+        sourceType: 'module',
+      },
+
+      globals: {
+        ...globals.node,
+        ...globals.jest,
+      },
+    },
+
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'off',
+    },
+  },
+
+  eslintPluginPrettierRecommended,
+
+  {
+    rules: {
       'prettier/prettier': [
         'error',
         {
