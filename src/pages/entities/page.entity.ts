@@ -7,7 +7,7 @@ import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
  */
 export class Page extends AppBaseEntity {
   @Column({ length: 250 }) title: string;
-  @Column({ length: 270, unique: true }) slug: string;
+  @Column({ length: 270 }) slug: string;
   @Column({ type: 'longtext' }) content: string;
   @Column({ default: false }) published: boolean;
 }
