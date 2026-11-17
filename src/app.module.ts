@@ -13,6 +13,9 @@ import { APP_GUARD } from '@nestjs/core';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
 import { HealthModule } from './health/health.module';
+import { PermissionsModule } from './permissions/permissions.module';
+import { CurrentUserGuard } from './common/guards/current-user.guard';
+import { PermissionsGuard } from './common/guards/permissions.guard';
 
 /**
  * Composes the application-wide configuration, persistence, security,
@@ -37,6 +40,7 @@ import { HealthModule } from './health/health.module';
     SecurityModule,
     AuthModule,
     HealthModule,
+    PermissionsModule,
     // Business modules will be added here.
   ],
   providers: [
@@ -44,10 +48,17 @@ import { HealthModule } from './health/health.module';
       provide: APP_GUARD,
       useClass: JwtAuthGuard,
     },
-
+    {
+      provide: APP_GUARD,
+      useClass: CurrentUserGuard,
+    },
     {
       provide: APP_GUARD,
       useClass: RolesGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: PermissionsGuard,
     },
   ],
 })

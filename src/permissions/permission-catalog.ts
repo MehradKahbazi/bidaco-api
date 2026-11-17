@@ -1,0 +1,91 @@
+export const PERMISSION_CODES = [
+  // Products
+  'products.read',
+  'products.create',
+  'products.update',
+  'products.delete',
+
+  // Categories
+  'categories.read',
+  'categories.create',
+  'categories.update',
+  'categories.delete',
+
+  // Brands
+  'brands.read',
+  'brands.create',
+  'brands.update',
+  'brands.delete',
+
+  // Attributes
+  'attributes.read',
+  'attributes.create',
+  'attributes.update',
+  'attributes.delete',
+
+  // Inventory
+  'inventory.read',
+  'inventory.update',
+
+  // Orders
+  'orders.read',
+  'orders.update',
+  'orders.cancel',
+
+  // Payments
+  'payments.read',
+
+  // Shipping
+  'shipping.read',
+  'shipping.create',
+  'shipping.update',
+  'shipping.delete',
+
+  // Discounts
+  'discounts.read',
+  'discounts.create',
+  'discounts.update',
+  'discounts.delete',
+
+  // Catalogs
+  'catalogs.read',
+  'catalogs.create',
+  'catalogs.update',
+  'catalogs.delete',
+
+  // Blog
+  'blog.read',
+  'blog.create',
+  'blog.update',
+  'blog.delete',
+  'blog.publish',
+
+  // Pages
+  'pages.read',
+  'pages.create',
+  'pages.update',
+  'pages.delete',
+  'pages.publish',
+
+  // Reviews
+  'reviews.read',
+  'reviews.update',
+  'reviews.delete',
+
+  // Media
+  'media.read',
+  'media.create',
+  'media.delete',
+
+  // SEO
+  'seo.read',
+  'seo.update',
+] as const;
+
+export type PermissionCode = (typeof PERMISSION_CODES)[number];
+
+const PERMISSION_CODE_SET: ReadonlySet<string> = new Set(PERMISSION_CODES);
+
+export function isPermissionCode(value: string): value is PermissionCode {
+  return PERMISSION_CODE_SET.has(value);
+}
