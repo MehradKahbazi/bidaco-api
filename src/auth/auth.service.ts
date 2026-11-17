@@ -1,6 +1,8 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -22,7 +24,7 @@ import { RequestOtpDto } from './dto/request-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { GoogleLoginDto } from './dto/google-login.dto';
 
-import { OtpService } from './otp.service';
+import { OtpService, OtpVerificationResult } from './otp.service';
 import { GoogleAuthProvider } from './providers/google-auth.provider';
 
 import { HashingService } from '../common/security/hashing.service';
@@ -30,6 +32,8 @@ import { TransactionService } from '../common/database/transaction.service';
 
 import { JwtPayload } from './interfaces/jwt-payload.interface';
 import { AuthPolicyService } from './services/auth-policy.service';
+import { UserRole } from '../users/enums/user-role.enum';
+import { UpdateAuthPolicyDto } from './dto/update-auth-policy.dto';
 
 /**
  * Coordinates application authentication flows.
@@ -130,6 +134,7 @@ export class AuthService {
         const newUser = userRepository.create({
           mobile: mobile || null,
           email,
+          role: UserRole.CUSTOMER,
           firstName: dto.firstName?.trim() || null,
           lastName: dto.lastName?.trim() || null,
         });
@@ -254,81 +259,126 @@ export class AuthService {
   }
 
   /**
-   * Verifies a mobile OTP and completes registration or login.
+   * Verifies an OTP and completes the corresponding authentication flow.
    *
-   * OTP verification and account creation are executed in the same
-   * transaction. If any subsequent authentication step fails, OTP
-   * consumption is rolled back.
+   * OTP verification failures are returned from the transaction so that
+   * failed-attempt counters can be committed before HTTP exceptions
+   * are thrown outside the transaction.
    *
-   * @param dto OTP verification data.
-   * @returns Authentication response containing JWT and user.
+   * @param dto OTP verification request.
+   * @returns Authentication response containing JWT and user information.
+   * @throws UnauthorizedException When the OTP is invalid.
+   * @throws HttpException When the maximum OTP attempts are exceeded.
    */
   async verifyOtp(dto: VerifyOtpDto) {
+    type AuthResponse = Awaited<ReturnType<typeof this.buildAuthResponse>>;
+
+    type VerifyOtpTransactionResult =
+      | {
+          kind: 'authenticated';
+          response: AuthResponse;
+        }
+      | {
+          kind: 'verification-failed';
+          reason: 'INVALID_CODE' | 'MAX_ATTEMPTS';
+        };
+
     const mobile = this.normalizeMobile(dto.mobile);
 
-    return this.transactionService.run(async (manager) => {
-      const otp = await this.otpService.verifyOtp(manager, mobile, dto.code);
+    const result =
+      await this.transactionService.run<VerifyOtpTransactionResult>(
+        async (manager): Promise<VerifyOtpTransactionResult> => {
+          const verification: OtpVerificationResult =
+            await this.otpService.verifyOtp(manager, mobile, dto.code);
 
-      if (otp.purpose === OtpPurpose.LOGIN) {
-        await this.authPolicyService.assertLoginMethodEnabled(AuthMethod.OTP);
-      } else {
-        await this.authPolicyService.assertRegistrationMethodEnabled(
-          AuthMethod.OTP,
-        );
-      }
+          if (!verification.verified) {
+            return {
+              kind: 'verification-failed',
+              reason: verification.reason,
+            };
+          }
 
-      const userRepository = manager.getRepository(User);
+          const otp = verification.otp;
 
-      if (otp.purpose === OtpPurpose.REGISTER) {
-        const existingUser = await userRepository.findOne({
-          where: {
-            mobile,
-          },
-          withDeleted: true,
-        });
-
-        if (existingUser) {
-          throw new ConflictException(
-            'حسابی با این شماره موبایل از قبل وجود دارد',
-          );
-        }
-
-        const user = userRepository.create({
-          mobile,
-          email: null,
-          firstName: null,
-          lastName: null,
-        });
-
-        try {
-          const savedUser = await userRepository.save(user);
-
-          return this.buildAuthResponse(savedUser);
-        } catch (error: unknown) {
-          if (this.isUniqueConstraintViolation(error)) {
-            throw new ConflictException(
-              'حسابی با این شماره موبایل از قبل وجود دارد',
+          if (otp.purpose === OtpPurpose.LOGIN) {
+            await this.authPolicyService.assertLoginMethodEnabled(
+              AuthMethod.OTP,
+            );
+          } else {
+            await this.authPolicyService.assertRegistrationMethodEnabled(
+              AuthMethod.OTP,
             );
           }
 
-          throw error;
-        }
-      }
+          const userRepository = manager.getRepository(User);
 
-      const user = await userRepository.findOne({
-        where: {
-          mobile,
+          if (otp.purpose === OtpPurpose.REGISTER) {
+            const existingUser = await userRepository.findOne({
+              where: { mobile },
+              withDeleted: true,
+            });
+
+            if (existingUser) {
+              throw new ConflictException(
+                'حسابی با این شماره موبایل از قبل وجود دارد',
+              );
+            }
+
+            const user = userRepository.create({
+              mobile,
+              email: null,
+              firstName: null,
+              lastName: null,
+              role: UserRole.CUSTOMER,
+            });
+
+            try {
+              const savedUser = await userRepository.save(user);
+
+              return {
+                kind: 'authenticated',
+                response: await this.buildAuthResponse(savedUser),
+              };
+            } catch (error: unknown) {
+              if (this.isUniqueConstraintViolation(error)) {
+                throw new ConflictException(
+                  'حسابی با این شماره موبایل از قبل وجود دارد',
+                );
+              }
+
+              throw error;
+            }
+          }
+
+          const user = await userRepository.findOne({
+            where: { mobile },
+          });
+
+          if (!user) {
+            throw new UnauthorizedException('اطلاعات احراز هویت نادرست است');
+          }
+
+          this.assertUserActive(user);
+
+          return {
+            kind: 'authenticated',
+            response: await this.buildAuthResponse(user),
+          };
         },
-      });
+      );
 
-      if (!user) {
-        throw new UnauthorizedException('اطلاعات احراز هویت نادرست است');
+    if (result.kind === 'verification-failed') {
+      if (result.reason === 'MAX_ATTEMPTS') {
+        throw new HttpException(
+          'Too many OTP attempts',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
       }
 
-      this.assertUserActive(user);
+      throw new UnauthorizedException('Invalid OTP');
+    }
 
-      return this.buildAuthResponse(user);
-    });
+    return result.response;
   }
 
   /**
@@ -388,6 +438,7 @@ export class AuthService {
           email: googleUser.email,
           firstName: googleUser.firstName,
           lastName: googleUser.lastName,
+          role: UserRole.CUSTOMER,
         });
 
         const savedUser = await userRepository.save(newUser);
@@ -673,5 +724,29 @@ export class AuthService {
    */
   async getAuthenticationMethods() {
     return this.authPolicyService.getAvailableMethods();
+  }
+
+  /**
+   * Updates the authentication policies of the application.
+   *
+   * @remarks
+   * This method delegates the policy update operation to
+   * {@link AuthPolicyService}.
+   *
+   * Access to the corresponding controller endpoint must be
+   * restricted to users with the ADMIN role.
+   *
+   * @param dto - The authentication policy configuration to apply.
+   *
+   * @returns A promise containing the updated authentication policy.
+   *
+   * @throws BadRequestException If the provided policy configuration
+   * is invalid.
+   *
+   * @see AuthPolicyService.updatePolicy
+   * @see UpdateAuthPolicyDto
+   */
+  async updateAuthenticationPolicy(dto: UpdateAuthPolicyDto) {
+    return this.authPolicyService.updatePolicy(dto);
   }
 }

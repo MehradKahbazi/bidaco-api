@@ -3,7 +3,6 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
-  UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomInt } from 'crypto';
@@ -12,6 +11,22 @@ import { EntityManager, Repository } from 'typeorm';
 import { OtpRequest } from './entities/otp-request.entity';
 import { OtpPurpose } from './enums/otp-purpose.enum';
 import { HashingService } from '../common/security/hashing.service';
+
+/**
+ * Result of an OTP verification attempt.
+ *
+ * Failed attempts are returned instead of thrown so the surrounding
+ * transaction can commit the updated attempt counter.
+ */
+export type OtpVerificationResult =
+  | {
+      verified: true;
+      otp: OtpRequest;
+    }
+  | {
+      verified: false;
+      reason: 'INVALID_CODE' | 'MAX_ATTEMPTS';
+    };
 
 /**
  * Handles OTP generation, persistence, rate limiting, expiration,
@@ -102,28 +117,27 @@ export class OtpService {
   }
 
   /**
-   * Verifies and atomically consumes the latest active OTP.
+   * Verifies an OTP code and consumes it exactly once.
    *
-   * The OTP row is locked for update while it is being validated. This
-   * prevents concurrent verification requests from successfully consuming
-   * the same OTP more than once.
+   * Failed verification attempts are returned as a result instead of
+   * throwing an exception. This allows the surrounding transaction
+   * to commit the updated attempt counter.
    *
-   * The method must be called with the EntityManager belonging to an active
-   * transaction.
+   * A pessimistic write lock prevents concurrent requests from consuming
+   * or modifying the same OTP request simultaneously.
    *
    * @param manager Transaction-scoped entity manager.
    * @param mobile Normalized mobile number.
-   * @param code Plain six-digit OTP supplied by the client.
-   * @returns The verified and consumed OTP request.
-   * @throws BadRequestException When no active OTP exists or the OTP expired.
-   * @throws HttpException When the maximum verification attempts is reached.
-   * @throws UnauthorizedException When the supplied OTP is incorrect.
+   * @param code Six-digit OTP code submitted by the client.
+   * @returns Verification result containing either the consumed OTP
+   * or the failure reason.
+   * @throws BadRequestException When no active OTP exists or it has expired.
    */
   async verifyOtp(
     manager: EntityManager,
     mobile: string,
     code: string,
-  ): Promise<OtpRequest> {
+  ): Promise<OtpVerificationResult> {
     const repository = manager.getRepository(OtpRequest);
 
     const otp = await repository
@@ -143,10 +157,10 @@ export class OtpService {
     }
 
     if (otp.attempts >= this.maxAttempts) {
-      throw new HttpException(
-        'Too many OTP attempts',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+      return {
+        verified: false,
+        reason: 'MAX_ATTEMPTS',
+      };
     }
 
     const valid = await this.hashingService.verify(otp.codeHash, code);
@@ -156,21 +170,21 @@ export class OtpService {
 
       await repository.save(otp);
 
-      if (otp.attempts >= this.maxAttempts) {
-        throw new HttpException(
-          'Too many OTP attempts',
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
-      }
-
-      throw new UnauthorizedException('Invalid OTP');
+      return {
+        verified: false,
+        reason:
+          otp.attempts >= this.maxAttempts ? 'MAX_ATTEMPTS' : 'INVALID_CODE',
+      };
     }
 
     otp.usedAt = new Date();
 
     await repository.save(otp);
 
-    return otp;
+    return {
+      verified: true,
+      otp,
+    };
   }
 
   /**

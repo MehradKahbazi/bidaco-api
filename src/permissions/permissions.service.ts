@@ -67,6 +67,9 @@ export class PermissionsService {
           id: true,
           role: true,
         },
+        lock: {
+          mode: 'pessimistic_write',
+        },
       });
 
       if (!user) {

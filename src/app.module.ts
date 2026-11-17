@@ -16,6 +16,8 @@ import { HealthModule } from './health/health.module';
 import { PermissionsModule } from './permissions/permissions.module';
 import { CurrentUserGuard } from './common/guards/current-user.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
+import { UsersModule } from './users/users.module';
+import { User } from './users/entities';
 
 /**
  * Composes the application-wide configuration, persistence, security,
@@ -36,11 +38,13 @@ import { PermissionsGuard } from './common/guards/permissions.guard';
     }),
 
     TypeOrmModule.forRoot(databaseConfig()),
+    TypeOrmModule.forFeature([User]),
     DatabaseModule,
     SecurityModule,
     AuthModule,
     HealthModule,
     PermissionsModule,
+    UsersModule,
     // Business modules will be added here.
   ],
   providers: [
@@ -62,8 +66,4 @@ import { PermissionsGuard } from './common/guards/permissions.guard';
     },
   ],
 })
-/**
- * Composes the application-wide configuration, persistence, security,
- * authentication, health, and global authorization providers.
- */
 export class AppModule {}
