@@ -18,22 +18,20 @@ import { CurrentUserGuard } from './common/guards/current-user.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
 import { UsersModule } from './users/users.module';
 import { User } from './users/entities';
+import { CategoriesModule } from './categories/categories.module';
+import { ProductsModule } from './products/products.module';
 
 /**
  * Composes the application-wide configuration, persistence, security,
- * authentication, health, and global authorization providers.
+ * authentication, health, authorization, and business modules.
  */
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-
       cache: true,
-
       expandVariables: true,
-
       load: [configuration],
-
       validationSchema: envValidationSchema,
     }),
 
@@ -45,7 +43,8 @@ import { User } from './users/entities';
     HealthModule,
     PermissionsModule,
     UsersModule,
-    // Business modules will be added here.
+    CategoriesModule,
+    ProductsModule,
   ],
   providers: [
     {

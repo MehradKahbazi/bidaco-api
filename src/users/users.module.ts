@@ -1,51 +1,67 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
-import { User } from './entities/user.entity';
 import { AuthAccount } from '../auth/entities/auth-account.entity';
 import { UserPermission } from '../permissions/entities/user-permission.entity';
 
-import { UsersController } from './users.controller';
-import { ProfileController } from './profile.controller';
+import { Address } from './entities/address.entity';
+import { User } from './entities/user.entity';
 
+import { AddressesController } from './addresses.controller';
+import { AddressesService } from './addresses.service';
+import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
-import { ProfileService } from './profile.service';
 
 /**
  * Configures the user management module.
  *
  * @remarks
- * This module provides functionality for administrative user management
- * and authenticated users managing their own profiles.
+ * This module provides functionality for:
+ * - Administrative user management.
+ * - Creating STAFF accounts.
+ * - Updating user roles and account statuses.
+ * - Managing saved delivery addresses for authenticated users.
  *
- * Administrative operations remain in UsersController and UsersService.
- * Self-service profile updates are handled independently by
- * ProfileController and ProfileService.
+ * It registers the repositories required by its services through TypeORM
+ * and exposes the relevant HTTP controllers.
  *
  * @see UsersController
- * @see ProfileController
  * @see UsersService
- * @see ProfileService
+ * @see AddressesController
+ * @see AddressesService
  * @see User
+ * @see Address
+ * @see AuthAccount
+ * @see UserPermission
  */
 @Module({
   /**
-   * Registers the TypeORM repositories required by user-related services.
+   * Registers the TypeORM repositories required by this module.
+   *
+   * User is used for user account operations and address ownership.
+   * Address is used for saved delivery address management.
+   * AuthAccount is used when creating password-based STAFF accounts.
+   * UserPermission is used when managing permissions associated with users.
    */
-  imports: [TypeOrmModule.forFeature([User, AuthAccount, UserPermission])],
+  imports: [
+    TypeOrmModule.forFeature([User, Address, AuthAccount, UserPermission]),
+  ],
 
   /**
-   * Registers administrative and self-service profile controllers.
+   * Registers the HTTP controllers.
+   *
+   * UsersController handles ADMIN-only user management operations.
+   * AddressesController handles authenticated users' own addresses.
    */
-  controllers: [UsersController, ProfileController],
+  controllers: [UsersController, AddressesController],
 
   /**
-   * Registers user-management and profile business services.
+   * Registers the services responsible for business logic.
    */
-  providers: [UsersService, ProfileService],
+  providers: [UsersService, AddressesService],
 
   /**
-   * Exposes UsersService to other modules importing UsersModule.
+   * Makes UsersService available to other modules that import UsersModule.
    */
   exports: [UsersService],
 })
