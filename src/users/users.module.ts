@@ -6,47 +6,46 @@ import { AuthAccount } from '../auth/entities/auth-account.entity';
 import { UserPermission } from '../permissions/entities/user-permission.entity';
 
 import { UsersController } from './users.controller';
+import { ProfileController } from './profile.controller';
+
 import { UsersService } from './users.service';
+import { ProfileService } from './profile.service';
 
 /**
  * Configures the user management module.
  *
  * @remarks
- * This module provides the functionality required to manage user accounts,
- * including retrieving users, creating STAFF accounts, and updating
- * user roles and account statuses.
+ * This module provides functionality for administrative user management
+ * and authenticated users managing their own profiles.
  *
- * It registers the repositories required by UsersService through
- * TypeORM and exposes the user management controller.
+ * Administrative operations remain in UsersController and UsersService.
+ * Self-service profile updates are handled independently by
+ * ProfileController and ProfileService.
  *
  * @see UsersController
+ * @see ProfileController
  * @see UsersService
+ * @see ProfileService
  * @see User
- * @see AuthAccount
- * @see UserPermission
  */
 @Module({
   /**
-   * Registers the TypeORM repositories required by this module.
-   *
-   * User is used for user account operations.
-   * AuthAccount is used when creating password-based STAFF accounts.
-   * UserPermission is used when managing permissions associated with users.
+   * Registers the TypeORM repositories required by user-related services.
    */
   imports: [TypeOrmModule.forFeature([User, AuthAccount, UserPermission])],
 
   /**
-   * Registers the HTTP controller responsible for user management endpoints.
+   * Registers administrative and self-service profile controllers.
    */
-  controllers: [UsersController],
+  controllers: [UsersController, ProfileController],
 
   /**
-   * Registers the service responsible for user management business logic.
+   * Registers user-management and profile business services.
    */
-  providers: [UsersService],
+  providers: [UsersService, ProfileService],
 
   /**
-   * Makes UsersService available to other modules that import UsersModule.
+   * Exposes UsersService to other modules importing UsersModule.
    */
   exports: [UsersService],
 })
