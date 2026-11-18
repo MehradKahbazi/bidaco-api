@@ -27,6 +27,12 @@ export const PERMISSION_CODES = [
   'inventory.read',
   'inventory.update',
 
+  // Warehouses
+  'warehouses.read',
+  'warehouses.create',
+  'warehouses.update',
+  'warehouses.delete',
+
   // Orders
   'orders.read',
   'orders.update',
@@ -86,6 +92,12 @@ export type PermissionCode = (typeof PERMISSION_CODES)[number];
 
 const PERMISSION_CODE_SET: ReadonlySet<string> = new Set(PERMISSION_CODES);
 
+/**
+ * Checks whether a string is a registered application permission code.
+ *
+ * @param value - Permission code to validate.
+ * @returns True when the value exists in the permission catalog.
+ */
 export function isPermissionCode(value: string): value is PermissionCode {
   return PERMISSION_CODE_SET.has(value);
 }
