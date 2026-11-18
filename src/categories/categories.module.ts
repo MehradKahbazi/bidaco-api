@@ -1,21 +1,26 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
-import { Category } from './entities/category.entity';
+import { Product } from '../products/entities/product.entity';
+
+import { AdminCategoriesController } from './admin-categories.controller';
+import { AdminCategoriesService } from './admin-categories.service';
 import { CategoriesController } from './categories.controller';
 import { CategoriesService } from './categories.service';
+import { Category } from './entities/category.entity';
 
 /**
- * Configures the public category feature.
+ * Configures public and administrator category features.
  *
  * @remarks
- * Registers the category repository, public controller,
- * and category query service.
+ * The public controller remains read-only.
+ * Administrator operations are exposed through a separate authenticated
+ * controller and service.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([Category])],
-  controllers: [CategoriesController],
-  providers: [CategoriesService],
-  exports: [CategoriesService],
+  imports: [TypeOrmModule.forFeature([Category, Product])],
+  controllers: [CategoriesController, AdminCategoriesController],
+  providers: [CategoriesService, AdminCategoriesService],
+  exports: [CategoriesService, AdminCategoriesService],
 })
 export class CategoriesModule {}
