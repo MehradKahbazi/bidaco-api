@@ -3,14 +3,16 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository, SelectQueryBuilder } from 'typeorm';
 
 import { Product } from './entities/product.entity';
+import { ProductVariant } from './entities/product-variant.entity';
 import { ProductStatus } from './enums/product-status.enum';
+import { ProductRelationType } from './enums/product-relation-type.enum';
 import { ProductsQueryDto } from './dto/products-query.dto';
 
 /**
  * Provides public product listing and retrieval operations.
  *
- * Only active products are exposed. Inventory availability is calculated
- * from active variants and their stock in active warehouses.
+ * Only active, non-deleted products are exposed. Inventory availability is
+ * calculated from active variants and their stock in active warehouses.
  */
 @Injectable()
 export class ProductsService {
@@ -220,10 +222,13 @@ export class ProductsService {
   }
 
   /**
-   * Returns one active product by its slug.
+   * Returns one active product by its slug, including storefront details.
+   *
+   * The response includes active variants, their attribute values and
+   * available stock, product specifications, and related active products.
    *
    * @param slug Product slug.
-   * @returns Public product details.
+   * @returns Complete public product details.
    * @throws NotFoundException When the product does not exist or is inactive.
    */
   async findBySlug(slug: string) {
@@ -242,6 +247,28 @@ export class ProductsService {
           stocks: {
             warehouse: true,
           },
+          attributeValues: {
+            attributeValue: {
+              attribute: true,
+            },
+          },
+        },
+        specifications: {
+          attribute: true,
+          attributeValue: true,
+        },
+        relations: {
+          relatedProduct: {
+            primaryCategory: true,
+            media: {
+              media: true,
+            },
+            variants: {
+              stocks: {
+                warehouse: true,
+              },
+            },
+          },
         },
       },
     });
@@ -250,24 +277,37 @@ export class ProductsService {
       throw new NotFoundException('محصول مورد نظر پیدا نشد.');
     }
 
-    return this.mapProduct(product, true);
+    const activeVariants = this.getActiveVariants(product.variants ?? []);
+    const selectedVariant = activeVariants[0] ?? null;
+
+    const relatedProducts = (product.relations ?? [])
+      .filter(
+        (relation) =>
+          relation.type === ProductRelationType.RELATED &&
+          relation.relatedProduct?.status === ProductStatus.ACTIVE,
+      )
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((relation) => relation.relatedProduct)
+      .filter((relatedProduct) => Boolean(relatedProduct))
+      .map((relatedProduct) => this.mapRelatedProduct(relatedProduct));
+
+    return {
+      ...this.mapProduct(product, true),
+      sku: selectedVariant?.sku ?? null,
+      variants: activeVariants.map((variant) => this.mapVariant(variant)),
+      specifications: this.mapSpecifications(product),
+      relatedProducts,
+    };
   }
 
   /**
-   * Converts a product entity into its public API representation.
+   * Returns active variants ordered by price, default status, and sort order.
    *
-   * The displayed price is the lowest price among active variants.
-   * The comparison price belongs to the same selected variant.
-   *
-   * Available stock is calculated by summing quantity minus reserved
-   * quantity across active warehouses for each active variant.
-   *
-   * @param product Loaded product entity.
-   * @param includeDescription Whether to include the full description.
-   * @returns A plain object suitable for public API responses.
+   * @param variants Product variants.
+   * @returns Active, non-deleted variants in display order.
    */
-  private mapProduct(product: Product, includeDescription = false) {
-    const activeVariants = (product.variants ?? [])
+  private getActiveVariants(variants: ProductVariant[]): ProductVariant[] {
+    return variants
       .filter((variant) => variant.active)
       .sort((a, b) => {
         const priceDifference = Number(a.price) - Number(b.price);
@@ -285,7 +325,121 @@ export class ProductsService {
           (b.sortOrder ?? Number.MAX_SAFE_INTEGER)
         );
       });
+  }
 
+  /**
+   * Converts a product variant into its public representation.
+   *
+   * Available stock is the sum of unreserved quantities in active
+   * warehouses. Inactive warehouses are excluded.
+   *
+   * @param variant Loaded product variant.
+   * @returns Public variant data.
+   */
+  private mapVariant(variant: ProductVariant) {
+    const availableQuantity = (variant.stocks ?? []).reduce((total, stock) => {
+      if (!stock.warehouse?.active) {
+        return total;
+      }
+
+      return total + Math.max(0, stock.quantity - stock.reservedQuantity);
+    }, 0);
+
+    const attributes = (variant.attributeValues ?? [])
+      .filter((item) => item.attributeValue?.attribute)
+      .map((item) => ({
+        id: item.attributeValue.id,
+        attributeId: item.attributeValue.attribute.id,
+        attributeName: item.attributeValue.attribute.name,
+        attributeSlug: item.attributeValue.attribute.slug,
+        value: item.attributeValue.value,
+        valueSlug: item.attributeValue.slug,
+        colorHex: item.attributeValue.colorHex,
+      }));
+
+    const label = attributes
+      .map((attribute) => `${attribute.attributeName}: ${attribute.value}`)
+      .join('، ');
+
+    return {
+      id: variant.id,
+      sku: variant.sku,
+      barcode: variant.barcode,
+      label: label || variant.sku,
+      price: variant.price,
+      comparePrice: variant.comparePrice,
+      isDefault: variant.isDefault,
+      minOrderQuantity: variant.minOrderQuantity,
+      orderQuantityStep: variant.orderQuantityStep,
+      available: availableQuantity > 0,
+      availableQuantity,
+      attributes,
+    };
+  }
+
+  /**
+   * Converts product specifications into display-ready data.
+   *
+   * A specification uses its selected attribute value when available.
+   * Otherwise, its free-text or numeric value is returned.
+   *
+   * @param product Product with loaded specifications.
+   * @returns Public product specifications.
+   */
+  private mapSpecifications(product: Product) {
+    return (product.specifications ?? [])
+      .filter((specification) => specification.attribute)
+      .sort((a, b) => a.attribute.sortOrder - b.attribute.sortOrder)
+      .map((specification) => ({
+        id: specification.id,
+        attributeId: specification.attribute.id,
+        name: specification.attribute.name,
+        slug: specification.attribute.slug,
+        type: specification.attribute.type,
+        unit: specification.attribute.unit,
+        value:
+          specification.attributeValue?.value ??
+          specification.value ??
+          specification.numericValue,
+        numericValue: specification.numericValue,
+      }));
+  }
+
+  /**
+   * Converts a related product into the compact representation used
+   * by storefront related-product sections.
+   *
+   * @param product Related product entity.
+   * @returns Compact related product data.
+   */
+  private mapRelatedProduct(product: Product) {
+    const mapped = this.mapProduct(product);
+
+    return {
+      id: mapped.id,
+      name: mapped.name,
+      slug: mapped.slug,
+      price: mapped.price,
+      comparePrice: mapped.comparePrice,
+      image: mapped.image,
+    };
+  }
+
+  /**
+   * Converts a product entity into its public API representation.
+   *
+   * The displayed price is the lowest price among active variants.
+   * The comparison price belongs to the same selected variant.
+   *
+   * Available stock is calculated by summing quantity minus reserved
+   * quantity across active warehouses for each active variant.
+   *
+   * @param product Loaded product entity.
+   * @param includeDescription Whether to include the full description.
+   * @returns A plain object suitable for public API responses.
+   */
+  private mapProduct(product: Product, includeDescription = false) {
+    const activeVariants = this.getActiveVariants(product.variants ?? []);
     const selectedVariant = activeVariants[0] ?? null;
 
     const availableQuantity = activeVariants.reduce((productTotal, variant) => {
