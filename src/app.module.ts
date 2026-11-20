@@ -22,45 +22,51 @@ import { UsersModule } from './users/users.module';
 import { CategoriesModule } from './categories/categories.module';
 import { ProductsModule } from './products/products.module';
 import { InventoryModule } from './inventory/inventory.module';
+import { AttributesModule } from './attributes/attributes.module';
+import { BrandsModule } from './brands/brands.module';
+import { MediaModule } from './media/media.module';
 
 import { User } from './users/entities';
 
 /**
  * Root application module.
  *
- * Responsible for composing the application's global configuration,
- * database connection, security infrastructure, authentication,
- * authorization, and business-domain modules.
+ * Composes the application's global infrastructure and feature modules.
+ * It is the central registration point for configuration, database
+ * connectivity, security, authentication, authorization, and domain APIs.
  *
- * The module also registers the global HTTP guards used to enforce
- * authentication and authorization across the application.
+ * Global request guards are registered through APP_GUARD. Nest applies
+ * these guards across the application, allowing authentication and
+ * authorization policies to be enforced consistently at the route level.
  *
- * Global guards are registered through APP_GUARD so that their behavior
- * applies to controllers and routes throughout the application unless
- * explicitly overridden by route-level metadata.
- *
- * Application responsibilities are organized into feature modules:
+ * Feature modules keep domain responsibilities isolated:
  *
  * - AuthModule: Authentication and identity-related operations.
  * - HealthModule: Application health and availability endpoints.
- * - PermissionsModule: Permission catalog and user permission management.
+ * - PermissionsModule: Permission catalog and permission management.
  * - UsersModule: User management.
- * - CategoriesModule: Category management and public category endpoints.
- * - ProductsModule: Product management and public product endpoints.
- * - InventoryModule: Inventory persistence and warehouse administration.
+ * - CategoriesModule: Category administration and public category endpoints.
+ * - ProductsModule: Product administration and public product endpoints.
+ * - InventoryModule: Warehouse and inventory management.
+ * - AttributesModule: Attribute definitions and selectable attribute values.
+ * - BrandsModule: Brand management and product-brand associations.
+ * - MediaModule: Media-library management and uploaded file handling.
  *
- * Configuration and database infrastructure are initialized centrally
- * to provide consistent application-wide dependencies.
+ * Shared infrastructure is initialized centrally so feature modules can
+ * consume consistent configuration, database, and security dependencies.
  */
 @Module({
   imports: [
     /**
-     * Loads application configuration from environment variables
-     * and the configuration factory.
+     * Loads and validates application configuration.
      *
-     * Configuration is global, cached for subsequent access, and supports
-     * variable expansion. The validation schema is applied during startup
-     * to reject invalid environment configuration.
+     * Configuration is globally available through ConfigService.
+     * The configuration factory maps environment variables into the
+     * application's configuration structure, while the validation schema
+     * rejects invalid or missing environment values during startup.
+     *
+     * Variable expansion allows environment values to reference other
+     * environment variables where supported by the configuration setup.
      */
     ConfigModule.forRoot({
       isGlobal: true,
@@ -71,62 +77,128 @@ import { User } from './users/entities';
     }),
 
     /**
-     * Initializes the application's primary TypeORM database connection.
+     * Initializes the application's primary TypeORM connection.
      *
-     * Connection options are provided by the centralized database
-     * configuration factory.
+     * Database connection options are created by the centralized
+     * database configuration factory, keeping connection settings
+     * consistent across the application.
      */
     TypeOrmModule.forRoot(databaseConfig()),
 
     /**
-     * Registers the User repository for dependency injection within
-     * the root module.
+     * Registers the User repository in the root module's dependency
+     * injection context.
+     *
+     * Feature modules should normally register their own repositories
+     * through TypeOrmModule.forFeature().
      */
     TypeOrmModule.forFeature([User]),
 
     /**
      * Shared infrastructure modules.
+     *
+     * DatabaseModule and SecurityModule provide reusable application
+     * infrastructure consumed by domain and authentication modules.
      */
     DatabaseModule,
     SecurityModule,
 
     /**
-     * Authentication and application monitoring modules.
+     * Authentication and application monitoring.
      */
     AuthModule,
     HealthModule,
 
     /**
-     * Authorization and user-management modules.
+     * Authorization and user-management features.
+     *
+     * PermissionsModule provides the permission definitions and related
+     * authorization functionality used by the global PermissionsGuard.
      */
     PermissionsModule,
     UsersModule,
 
     /**
-     * Business-domain modules.
+     * Catalog and inventory domain features.
+     *
+     * These modules provide the core functionality required to manage the
+     * product catalog, its classification, product characteristics, brands,
+     * and physical inventory.
+     *
+     * CategoriesModule:
+     * Manages the hierarchical category structure used to organize products.
+     * Categories can be assigned to products and used for storefront
+     * navigation and catalog filtering.
+     *
+     * ProductsModule:
+     * Manages product records and their variants, including product
+     * information, pricing, media associations, specifications, and
+     * product-related operations.
+     * Also exposes public storefront product queries and permission-protected
+     * administrative product management endpoints.
+     *
+     * InventoryModule:
+     * Manages warehouses, stock quantities, reserved quantities, and
+     * inventory movements associated with product variants.
+     * Provides the inventory infrastructure required to track stock
+     * availability across active warehouses.
+     *
+     * AttributesModule:
+     * Manages reusable product and variant attribute definitions and their
+     * predefined selectable values.
+     * Product-level attributes are used for specifications, while
+     * variant-level attributes distinguish purchasable variants.
+     *
+     * BrandsModule:
+     * Manages reusable brand records that can be assigned to multiple
+     * products.
+     * Provides administrative operations for creating, updating,
+     * activating, deactivating, and deleting brands while protecting
+     * existing product-brand relationships.
      */
     CategoriesModule,
     ProductsModule,
     InventoryModule,
+    AttributesModule,
+    BrandsModule,
+
+    /**
+     * Media-library and file-storage features.
+     *
+     * MediaModule:
+     * Manages uploaded media records and their associated files.
+     * Provides permission-protected administrative endpoints for listing,
+     * retrieving, uploading, and deleting media assets.
+     *
+     * Uploaded files are stored locally under `public/static/media` and
+     * exposed through the `/static/` URL prefix.
+     * Media records can be associated with product images and brand logos.
+     * Deletion is restricted while a media record is still referenced by
+     * a product-media association or a brand logo.
+     */
+    MediaModule,
   ],
 
   /**
-   * Registers global guards in the order in which they are applied.
+   * Registers application-wide HTTP guards.
    *
-   * JwtAuthGuard:
-   * Authenticates incoming requests and establishes the authenticated user
-   * context. Routes marked with the Public decorator can bypass authentication.
+   * Guards are evaluated in registration order:
    *
-   * CurrentUserGuard:
-   * Resolves and validates the current authenticated user context required
-   * by subsequent authorization guards.
+   * 1. JwtAuthGuard:
+   *    Authenticates incoming requests and establishes the authenticated
+   *    user context. Routes marked with the Public decorator may bypass
+   *    authentication according to the guard implementation.
    *
-   * RolesGuard:
-   * Enforces route-level role restrictions when roles are declared.
+   * 2. CurrentUserGuard:
+   *    Resolves and validates the current authenticated user context
+   *    required by subsequent authorization checks.
    *
-   * PermissionsGuard:
-   * Enforces route-level permission requirements using the application's
-   * permission catalog and the authenticated user's assigned permissions.
+   * 3. RolesGuard:
+   *    Enforces route-level role restrictions when role metadata is present.
+   *
+   * 4. PermissionsGuard:
+   *    Enforces route-level permission requirements using the application's
+   *    permission metadata and the authenticated user's assigned permissions.
    */
   providers: [
     {

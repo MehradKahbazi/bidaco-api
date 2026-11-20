@@ -1,7 +1,9 @@
 import { ValidationPipe, VersioningType } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { join } from 'node:path';
 
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
@@ -11,13 +13,14 @@ import { ResponseInterceptor } from './common/interceptors/response.interceptor'
  * Creates and configures the NestJS HTTP application.
  *
  * Global validation, error formatting, response envelopes, URI versioning,
- * CORS, optional Swagger, and graceful shutdown are wired here so feature
- * modules can remain focused on application behavior.
+ * CORS, static media serving, optional Swagger, and graceful shutdown are
+ * configured here so feature modules can remain focused on application
+ * behavior.
  *
  * @returns A promise that resolves after the HTTP server has started.
  */
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
   const configService = app.get(ConfigService);
 
@@ -35,11 +38,20 @@ async function bootstrap(): Promise<void> {
   });
 
   /**
+   * Publishes uploaded media files from the local static directory.
+   *
+   * A database path such as `media/example.webp` is therefore publicly
+   * accessible under `/static/media/example.webp`.
+   */
+  app.useStaticAssets(join(process.cwd(), 'public', 'static'), {
+    prefix: '/static/',
+  });
+
+  /**
    * Global request validation.
    *
-   * `whitelist` removes properties that do not have validation
-   * decorators, while `forbidNonWhitelisted` explicitly rejects
-   * unexpected properties.
+   * `whitelist` removes properties that do not have validation decorators,
+   * while `forbidNonWhitelisted` explicitly rejects unexpected properties.
    *
    * Implicit conversion is enabled for compatible primitive values.
    */
