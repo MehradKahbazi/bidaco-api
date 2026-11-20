@@ -25,6 +25,7 @@ import { InventoryModule } from './inventory/inventory.module';
 import { AttributesModule } from './attributes/attributes.module';
 import { BrandsModule } from './brands/brands.module';
 import { MediaModule } from './media/media.module';
+import { SeoModule } from './seo/seo.module';
 
 import { User } from './users/entities';
 
@@ -51,6 +52,7 @@ import { User } from './users/entities';
  * - AttributesModule: Attribute definitions and selectable attribute values.
  * - BrandsModule: Brand management and product-brand associations.
  * - MediaModule: Media-library management and uploaded file handling.
+ * - SeoModule: Search engine optimization metadata and URL redirect management.
  *
  * Shared infrastructure is initialized centrally so feature modules can
  * consume consistent configuration, database, and security dependencies.
@@ -177,6 +179,27 @@ import { User } from './users/entities';
      * a product-media association or a brand logo.
      */
     MediaModule,
+
+    /**
+     * Search engine optimization and URL management.
+     *
+     * SeoModule:
+     * Provides the SEO functionality shared by the administrative API and
+     * public-facing storefront integration.
+     *
+     * Its responsibilities include managing SEO metadata associated with
+     * supported content entities and maintaining URL redirect records.
+     * SEO metadata can contain search-result titles and descriptions,
+     * canonical URLs, Open Graph and Twitter Card information, indexing
+     * directives, and structured-data overrides.
+     *
+     * Redirect management allows outdated storefront URLs to point to their
+     * replacement locations using supported HTTP redirect status codes.
+     *
+     * Route-level access to administrative SEO operations is controlled by
+     * the application's global authentication and authorization guards.
+     */
+    SeoModule,
   ],
 
   /**
