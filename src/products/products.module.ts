@@ -7,6 +7,9 @@ import { ProductsService } from './products.service';
 import { AdminProductsController } from './admin-products.controller';
 import { AdminProductsService } from './admin-products.service';
 
+import { AdminProductRelationsController } from './admin-product-relations.controller';
+import { AdminProductRelationsService } from './admin-product-relations.service';
+
 import { AdminProductsCreateService } from './admin-products/admin-products-create.service';
 import { AdminProductsQueryService } from './admin-products/admin-products-query.service';
 import { AdminProductsUpdateService } from './admin-products/admin-products-update.service';
@@ -16,6 +19,7 @@ import {
   ProductVariant,
   ProductPriceHistory,
   ProductSpecification,
+  ProductRelation,
 } from './entities';
 
 import { Category } from '../categories/entities/category.entity';
@@ -38,6 +42,10 @@ import { ProductMedia } from '../media/entities/product-media.entity';
  * The public product API remains separate from administrative operations.
  * Administrative creation, querying, and updating are delegated to focused
  * services, while the coordinator exposes a unified API to the controller.
+ *
+ * Product relationship management is registered as a separate administrative
+ * feature within the product module. It uses the existing ProductRelation
+ * entity and does not create automatic reverse relationships.
  */
 @Module({
   imports: [
@@ -46,6 +54,7 @@ import { ProductMedia } from '../media/entities/product-media.entity';
       ProductVariant,
       ProductPriceHistory,
       ProductSpecification,
+      ProductRelation,
 
       Category,
       Brand,
@@ -62,7 +71,11 @@ import { ProductMedia } from '../media/entities/product-media.entity';
       ProductMedia,
     ]),
   ],
-  controllers: [ProductsController, AdminProductsController],
+  controllers: [
+    ProductsController,
+    AdminProductsController,
+    AdminProductRelationsController,
+  ],
   providers: [
     ProductsService,
 
@@ -70,6 +83,8 @@ import { ProductMedia } from '../media/entities/product-media.entity';
     AdminProductsCreateService,
     AdminProductsQueryService,
     AdminProductsUpdateService,
+
+    AdminProductRelationsService,
   ],
   exports: [ProductsService],
 })
