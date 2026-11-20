@@ -10,6 +10,9 @@ import { AdminProductsService } from './admin-products.service';
 import { AdminProductRelationsController } from './admin-product-relations.controller';
 import { AdminProductRelationsService } from './admin-product-relations.service';
 
+import { AdminProductBundlesController } from './admin-product-bundles.controller';
+import { AdminProductBundlesService } from './admin-product-bundles.service';
+
 import { AdminProductsCreateService } from './admin-products/admin-products-create.service';
 import { AdminProductsQueryService } from './admin-products/admin-products-query.service';
 import { AdminProductsUpdateService } from './admin-products/admin-products-update.service';
@@ -20,6 +23,8 @@ import {
   ProductPriceHistory,
   ProductSpecification,
   ProductRelation,
+  ProductBundle,
+  ProductBundleItem,
 } from './entities';
 
 import { Category } from '../categories/entities/category.entity';
@@ -40,12 +45,18 @@ import { ProductMedia } from '../media/entities/product-media.entity';
  * Registers public and administrative product APIs.
  *
  * The public product API remains separate from administrative operations.
- * Administrative creation, querying, and updating are delegated to focused
- * services, while the coordinator exposes a unified API to the controller.
+ * Administrative product creation, querying, and updating are delegated
+ * to focused services.
  *
- * Product relationship management is registered as a separate administrative
- * feature within the product module. It uses the existing ProductRelation
- * entity and does not create automatic reverse relationships.
+ * Product relationship management supports directed relationships.
+ * Fixed bundle management is registered as a separate administrative
+ * feature with its own controller and service.
+ *
+ * Bundle inventory availability is calculated from existing inventory
+ * stock records and active warehouses. No duplicate bundle stock balance
+ * is persisted.
+ *
+ * @class ProductsModule
  */
 @Module({
   imports: [
@@ -55,6 +66,8 @@ import { ProductMedia } from '../media/entities/product-media.entity';
       ProductPriceHistory,
       ProductSpecification,
       ProductRelation,
+      ProductBundle,
+      ProductBundleItem,
 
       Category,
       Brand,
@@ -75,6 +88,7 @@ import { ProductMedia } from '../media/entities/product-media.entity';
     ProductsController,
     AdminProductsController,
     AdminProductRelationsController,
+    AdminProductBundlesController,
   ],
   providers: [
     ProductsService,
@@ -85,6 +99,7 @@ import { ProductMedia } from '../media/entities/product-media.entity';
     AdminProductsUpdateService,
 
     AdminProductRelationsService,
+    AdminProductBundlesService,
   ],
   exports: [ProductsService],
 })
