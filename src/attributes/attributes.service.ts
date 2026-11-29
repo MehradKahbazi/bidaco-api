@@ -154,6 +154,7 @@ export class AttributesService {
       filterable: dto.filterable ?? false,
       searchable: dto.searchable ?? false,
       sortOrder: dto.sortOrder ?? 0,
+      active: dto.active ?? true,
     });
 
     return this.attributesRepository.save(attribute);
@@ -232,6 +233,10 @@ export class AttributesService {
 
     if (dto.searchable !== undefined) {
       attribute.searchable = dto.searchable;
+    }
+
+    if (dto.active !== undefined) {
+      attribute.active = dto.active;
     }
 
     if (dto.sortOrder !== undefined) {

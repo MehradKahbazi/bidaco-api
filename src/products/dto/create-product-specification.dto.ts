@@ -1,5 +1,7 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayUnique,
+  IsArray,
   IsInt,
   IsNumber,
   IsOptional,
@@ -12,8 +14,11 @@ import {
  * Defines a product-level specification.
  *
  * A specification references an existing PRODUCT-scoped Attribute.
- * Its value can be supplied through an existing AttributeValue,
- * a textual value, or a numeric value, depending on the attribute type.
+ * Its value can be supplied through:
+ * - A single AttributeValue (SELECT or COLOR).
+ * - Multiple AttributeValues (MULTI_SELECT).
+ * - A textual value (TEXT or BOOLEAN).
+ * - A numeric value (NUMBER).
  *
  * The application is responsible for validating the compatibility
  * between the attribute type and the supplied value.
@@ -32,16 +37,30 @@ export class CreateProductSpecificationDto {
   attributeId: number;
 
   /**
-   * Optional identifier of a predefined attribute value.
+   * Optional identifier of a single predefined attribute value.
    *
-   * When provided, the application must verify that the value belongs
-   * to the specified attribute.
+   * Used for SELECT and COLOR attribute types.
    */
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
   attributeValueId?: number | null;
+
+  /**
+   * Optional identifiers of multiple predefined attribute values.
+   *
+   * Used for MULTI_SELECT attribute types.
+   * Every identifier must be a positive integer.
+   * Duplicate identifiers are not allowed.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  attributeValueIds?: number[];
 
   /**
    * Optional textual specification value.

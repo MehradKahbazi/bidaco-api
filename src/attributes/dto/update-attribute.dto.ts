@@ -88,6 +88,13 @@ export class UpdateAttributeDto {
   searchable?: boolean;
 
   /**
+   * Enables or disables the attribute without deleting its existing data.
+   */
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+
+  /**
    * New display ordering value.
    *
    * Lower values appear before higher values.

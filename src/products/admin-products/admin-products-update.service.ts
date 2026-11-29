@@ -18,6 +18,7 @@ import { InventoryMovementType } from '../../inventory/enums/inventory-movement-
 import { Warehouse } from '../../inventory/entities/warehouse.entity';
 import { Media } from '../../media/entities/media.entity';
 import { ProductMedia } from '../../media/entities/product-media.entity';
+import { UrlRedirect } from '../../seo/entities/url-redirect.entity';
 import { ProductPriceHistory } from '../entities/product-price-history.entity';
 import { ProductSpecification } from '../entities/product-specification.entity';
 import { Product } from '../entities/product.entity';
@@ -28,11 +29,15 @@ import { CreateVariantAttributeDto } from '../dto/create-variant-attribute.dto';
 import { UpdateProductDto } from '../dto/update-product.dto';
 import { UpdateProductVariantDto } from '../dto/update-product-variant.dto';
 import { UpdateVariantStockDto } from '../dto/update-variant-stock.dto';
+import { AttributeType } from '../../attributes/enums/attribute-type.enum';
 
 /**
  * Updates products and their associated administrative records.
  *
- * All changes are executed in a single database transaction.
+ * All changes are executed in a single database transaction. This includes
+ * changes to the product itself, its variants, media assignments,
+ * specifications, inventory movements, and automatically generated URL
+ * redirects.
  *
  * PATCH semantics:
  * - An omitted relation array is left unchanged.
@@ -41,18 +46,39 @@ import { UpdateVariantStockDto } from '../dto/update-variant-stock.dto';
  *   of being physically deleted, preserving historical references.
  * - Stock changes are represented by inventory movements and never by
  *   directly overwriting stock quantities.
+ * - A product slug change creates a permanent redirect from the previous
+ *   storefront URL to the new storefront URL in the same transaction.
+ *
+ * @class AdminProductsUpdateService
  */
 @Injectable()
 export class AdminProductsUpdateService {
+  /**
+   * Creates the product update service.
+   *
+   * @param transactionService Executes product updates using a
+   * transaction-scoped EntityManager.
+   */
   constructor(private readonly transactionService: TransactionService) {}
 
   /**
    * Updates a product and any related sections supplied in the payload.
    *
+   * The product row is locked for the duration of the transaction to prevent
+   * concurrent administrative updates from overwriting one another.
+   *
+   * When the resulting slug differs from the persisted slug, a permanent
+   * redirect is created from `/products/{previousSlug}` to
+   * `/products/{currentSlug}`. Redirect persistence is part of this same
+   * transaction, so a failure to create the redirect also rolls back the
+   * product update.
+   *
    * @param id Product identifier.
    * @param dto Partial product update data.
    * @returns Updated product with its administrative relations.
-   * @throws NotFoundException When the product does not exist.
+   * @throws NotFoundException When the product does not exist or cannot be
+   * retrieved after the update.
+   * @throws BadRequestException When supplied relation data is invalid.
    */
   async update(id: number, dto: UpdateProductDto): Promise<Product> {
     return this.transactionService.run(async (manager) => {
@@ -66,6 +92,15 @@ export class AdminProductsUpdateService {
       if (!product) {
         throw new NotFoundException('Product was not found.');
       }
+
+      /**
+       * Preserve the persisted slug before applying PATCH fields.
+       *
+       * Comparing this value with the final slug allows the service to avoid
+       * creating redirects when the slug remains unchanged, including when
+       * an administrator updates only the product name.
+       */
+      const previousSlug = product.slug;
 
       if (dto.name !== undefined) {
         product.name = dto.name.trim();
@@ -149,6 +184,21 @@ export class AdminProductsUpdateService {
 
       await productRepository.save(product);
 
+      /**
+       * Migrate the previous public URL when the slug has changed.
+       *
+       * This operation deliberately uses the transaction-scoped manager.
+       * If redirect creation or migration fails, the surrounding transaction
+       * rolls back the product slug update as well.
+       */
+      if (previousSlug !== product.slug) {
+        await this.createProductSlugRedirect(
+          manager,
+          previousSlug,
+          product.slug,
+        );
+      }
+
       if (dto.variants !== undefined) {
         await this.updateVariants(manager, product, dto.variants);
       }
@@ -185,6 +235,9 @@ export class AdminProductsUpdateService {
           specifications: {
             attribute: true,
             attributeValue: true,
+            attributeValues: {
+              attribute: true,
+            },
           },
         },
       });
@@ -203,9 +256,16 @@ export class AdminProductsUpdateService {
    *
    * An update variant without an ID is treated as a new variant.
    *
+   * The method validates submitted IDs and SKUs before applying changes.
+   * It also ensures that at least one active variant remains and that no
+   * more than one active variant is marked as the default variant.
+   *
    * @param manager Transaction-scoped entity manager.
    * @param product Product being updated.
    * @param variantDtos Submitted variant data.
+   * @returns Resolves when all variant changes have been persisted.
+   * @throws BadRequestException When variant IDs, SKUs, or default-variant
+   * constraints are invalid.
    */
   private async updateVariants(
     manager: EntityManager,
@@ -316,17 +376,17 @@ export class AdminProductsUpdateService {
       preferred.isDefault = true;
       await repository.save(preferred);
     }
-  }
-
-  /**
+  } /**
    * Updates scalar fields and optional related sections of an existing
    * variant.
    *
    * Price history is appended only when the price or compare price changes.
+   * Stock adjustments are delegated to the inventory movement workflow.
    *
    * @param manager Transaction-scoped entity manager.
    * @param variant Existing persisted variant.
    * @param dto Submitted variant update data.
+   * @returns Resolves when the variant and its supplied relations are updated.
    */
   private async updateVariant(
     manager: EntityManager,
@@ -375,6 +435,12 @@ export class AdminProductsUpdateService {
 
     await manager.getRepository(ProductVariant).save(variant);
 
+    /**
+     * Preserve a price-history snapshot only when a monetary value changed.
+     *
+     * This avoids creating redundant history records when an administrator
+     * updates unrelated variant fields.
+     */
     if (
       variant.price !== oldPrice ||
       variant.comparePrice !== oldComparePrice
@@ -408,6 +474,9 @@ export class AdminProductsUpdateService {
    * @param manager Transaction-scoped entity manager.
    * @param product Parent product.
    * @param dto New variant data.
+   * @returns Resolves when the variant and its supplied relations are created.
+   * @throws BadRequestException When required SKU or price data is missing,
+   * or when the SKU is already in use.
    */
   private async createVariant(
     manager: EntityManager,
@@ -472,10 +541,17 @@ export class AdminProductsUpdateService {
    * Replaces all attribute-value associations for a variant.
    *
    * Only values belonging to VARIANT-scoped attributes are accepted.
+   * Existing associations are removed before the submitted associations
+   * are persisted. Because the method runs inside the product transaction,
+   * a validation or persistence error restores the previous associations.
    *
    * @param manager Transaction-scoped entity manager.
    * @param variant Target variant.
    * @param attributes Submitted attribute assignments.
+   * @returns Resolves when all attribute assignments have been replaced.
+   * @throws NotFoundException When one or more attribute values do not exist.
+   * @throws BadRequestException When an attribute is not variant-scoped or
+   * duplicate attribute-value IDs are supplied.
    */
   private async replaceVariantAttributes(
     manager: EntityManager,
@@ -532,11 +608,19 @@ export class AdminProductsUpdateService {
    * Applies stock quantity deltas to a variant in the requested warehouses.
    *
    * Every non-zero delta creates an InventoryMovement record. A decrease is
-   * rejected if it would reduce physical quantity below reserved quantity.
+   * rejected if it would reduce physical quantity below zero or below the
+   * quantity already reserved for orders.
+   *
+   * Existing stock rows are locked before their quantities are changed,
+   * preventing concurrent adjustments from overwriting one another.
    *
    * @param manager Transaction-scoped entity manager.
    * @param variant Target variant.
    * @param stockUpdates Warehouse quantity deltas.
+   * @returns Resolves when all requested stock movements have been recorded.
+   * @throws BadRequestException When a warehouse is inactive, a decrease
+   * would produce a negative quantity, or reserved stock would be violated.
+   * @throws NotFoundException When a referenced warehouse cannot be resolved.
    */
   private async applyStockDeltas(
     manager: EntityManager,
@@ -641,9 +725,16 @@ export class AdminProductsUpdateService {
    * Existing Media records are preserved. Only their ProductMedia
    * associations are removed or recreated.
    *
+   * The method validates media IDs and the primary-media constraint before
+   * replacing the current associations.
+   *
    * @param manager Transaction-scoped entity manager.
    * @param product Target product.
    * @param items New media associations.
+   * @returns Resolves when the product-media associations have been replaced.
+   * @throws NotFoundException When a referenced media record does not exist.
+   * @throws BadRequestException When duplicate media IDs or multiple primary
+   * media items are supplied.
    */
   private async replaceMedia(
     manager: EntityManager,
@@ -706,10 +797,11 @@ export class AdminProductsUpdateService {
   }
 
   /**
-   * Replaces product-level specifications.
+   * Replaces all product-level specifications.
    *
-   * Only PRODUCT-scoped attributes are accepted. An attribute value, when
-   * supplied, must belong to the same attribute.
+   * Supports both single-value attributes and MULTI_SELECT attributes.
+   * All submitted attributes and values are validated before existing
+   * specifications are deleted.
    *
    * @param manager Transaction-scoped entity manager.
    * @param product Target product.
@@ -737,9 +829,22 @@ export class AdminProductsUpdateService {
       );
     }
 
-    const valueIds = items
-      .map((item) => item.attributeValueId)
-      .filter((id): id is number => id !== undefined && id !== null);
+    const attributeById = new Map(
+      attributes.map((attribute) => [attribute.id, attribute]),
+    );
+
+    /**
+     * Collects all selected value IDs from both single-value
+     * and multi-value specifications.
+     */
+    const valueIds = [
+      ...new Set(
+        items.flatMap((item) => [
+          ...(item.attributeValueId != null ? [item.attributeValueId] : []),
+          ...(item.attributeValueIds ?? []),
+        ]),
+      ),
+    ];
 
     const values = valueIds.length
       ? await manager.getRepository(AttributeValue).find({
@@ -756,11 +861,12 @@ export class AdminProductsUpdateService {
       );
     }
 
-    const attributeById = new Map(
-      attributes.map((attribute) => [attribute.id, attribute]),
-    );
     const valueById = new Map(values.map((value) => [value.id, value]));
 
+    /**
+     * Validates and prepares all specifications before modifying
+     * the existing database records.
+     */
     const records = items.map((item) => {
       const attribute = attributeById.get(item.attributeId);
 
@@ -774,8 +880,33 @@ export class AdminProductsUpdateService {
         );
       }
 
+      const selectedValueIds = item.attributeValueIds ?? [];
+
+      this.assertUnique(
+        selectedValueIds,
+        `Selected values for attribute "${attribute.name}"`,
+      );
+
+      if (
+        attribute.type === AttributeType.MULTI_SELECT &&
+        item.attributeValueId != null
+      ) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" requires attributeValueIds.`,
+        );
+      }
+
+      if (
+        attribute.type !== AttributeType.MULTI_SELECT &&
+        selectedValueIds.length > 0
+      ) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" does not support multiple values.`,
+        );
+      }
+
       const attributeValue =
-        item.attributeValueId !== undefined && item.attributeValueId !== null
+        item.attributeValueId != null
           ? (valueById.get(item.attributeValueId) ?? null)
           : null;
 
@@ -785,10 +916,29 @@ export class AdminProductsUpdateService {
         );
       }
 
+      const attributeValues = selectedValueIds.map((valueId) => {
+        const selectedValue = valueById.get(valueId);
+
+        if (!selectedValue) {
+          throw new NotFoundException(
+            `Attribute value ${valueId} was not found.`,
+          );
+        }
+
+        if (selectedValue.attribute.id !== attribute.id) {
+          throw new BadRequestException(
+            `A selected value does not belong to attribute "${attribute.name}".`,
+          );
+        }
+
+        return selectedValue;
+      });
+
       return repository.create({
         product,
         attribute,
         attributeValue,
+        attributeValues,
         value: item.value ?? null,
         numericValue:
           item.numericValue === undefined || item.numericValue === null
@@ -797,11 +947,18 @@ export class AdminProductsUpdateService {
       });
     });
 
+    /**
+     * Existing records are deleted only after all new records
+     * have passed validation.
+     *
+     * The surrounding product update transaction guarantees
+     * that a failed save rolls back the deletion as well.
+     */
     await repository.delete({
       product: { id: product.id },
     });
 
-    if (records.length) {
+    if (records.length > 0) {
       await repository.save(records);
     }
   }
@@ -809,8 +966,13 @@ export class AdminProductsUpdateService {
   /**
    * Finds a category by ID.
    *
+   * The lookup uses the transaction-scoped repository so all operations
+   * involved in the product update share the same database transaction.
+   *
    * @param manager Transaction-scoped entity manager.
    * @param id Category identifier.
+   * @returns The matching category.
+   * @throws NotFoundException When the category does not exist.
    */
   private async getCategory(
     manager: EntityManager,
@@ -832,6 +994,8 @@ export class AdminProductsUpdateService {
    *
    * @param manager Transaction-scoped entity manager.
    * @param id Brand identifier.
+   * @returns The matching brand.
+   * @throws NotFoundException When the brand does not exist.
    */
   private async getBrand(manager: EntityManager, id: number): Promise<Brand> {
     const brand = await manager.getRepository(Brand).findOne({
@@ -848,8 +1012,13 @@ export class AdminProductsUpdateService {
   /**
    * Finds all requested categories and validates that every ID exists.
    *
+   * Duplicate IDs are rejected before querying the database.
+   *
    * @param manager Transaction-scoped entity manager.
    * @param ids Category identifiers.
+   * @returns All requested categories.
+   * @throws NotFoundException When one or more categories do not exist.
+   * @throws BadRequestException When duplicate IDs are supplied.
    */
   private async getCategories(
     manager: EntityManager,
@@ -880,9 +1049,17 @@ export class AdminProductsUpdateService {
    * Soft-deleted products are included in the uniqueness check because the
    * product slug column has a database-level unique constraint.
    *
+   * Active redirect source paths are also treated as reserved URLs. A new
+   * product must not claim a path that would immediately redirect visitors
+   * to another destination.
+   *
+   * If the requested slug is unavailable, numeric suffixes are appended
+   * until an available product slug and storefront path are found.
+   *
    * @param manager Transaction-scoped entity manager.
    * @param source Explicit slug or product name.
    * @param currentProductId Product being updated.
+   * @returns A unique URL-friendly product slug.
    */
   private async createUniqueSlug(
     manager: EntityManager,
@@ -891,18 +1068,39 @@ export class AdminProductsUpdateService {
   ): Promise<string> {
     const base = this.slugify(source) || 'product';
     const repository = manager.getRepository(Product);
+    const redirectRepository = manager.getRepository(UrlRedirect);
 
     let slug = base;
     let suffix = 2;
 
-    while (
-      await repository
+    while (true) {
+      /**
+       * Include soft-deleted products because their slugs remain protected
+       * by the products.slug unique database constraint.
+       */
+      const productSlugExists = await repository
         .createQueryBuilder('product')
         .withDeleted()
         .where('product.slug = :slug', { slug })
         .andWhere('product.id != :id', { id: currentProductId })
-        .getExists()
-    ) {
+        .getExists();
+
+      /**
+       * A redirect source is a reserved public path. Reusing it would make
+       * the newly assigned product URL resolve to the redirect destination
+       * instead of the product page.
+       */
+      const redirectPathExists = await redirectRepository
+        .createQueryBuilder('redirect')
+        .where('redirect.fromPath = :fromPath', {
+          fromPath: this.getProductPath(slug),
+        })
+        .getExists();
+
+      if (!productSlugExists && !redirectPathExists) {
+        break;
+      }
+
       slug = `${base}-${suffix}`;
       suffix += 1;
     }
@@ -911,9 +1109,108 @@ export class AdminProductsUpdateService {
   }
 
   /**
+   * Creates a permanent redirect when a product's public slug changes.
+   *
+   * Product URLs use the `/products/{slug}` route convention.
+   *
+   * The redirect is written through the transaction-scoped EntityManager,
+   * ensuring the product update and URL migration either commit together or
+   * roll back together.
+   *
+   * Existing active redirects from the old source path are soft-deleted
+   * before the replacement is inserted. This prevents multiple active
+   * redirect records from competing for the same source URL.
+   *
+   * Older redirects that point to the previous product path are retargeted
+   * to the new path. This keeps older inbound links resolving directly to
+   * the current product URL instead of building redirect chains.
+   *
+   * @param manager Transaction-scoped entity manager.
+   * @param previousSlug Product slug before the update.
+   * @param currentSlug Product slug after the update.
+   * @returns Resolves when the redirect migration has been persisted.
+   */
+  private async createProductSlugRedirect(
+    manager: EntityManager,
+    previousSlug: string,
+    currentSlug: string,
+  ): Promise<void> {
+    const previousPath = this.getProductPath(previousSlug);
+    const currentPath = this.getProductPath(currentSlug);
+    const repository = manager.getRepository(UrlRedirect);
+
+    /**
+     * Remove existing active redirect rules for the previous path.
+     *
+     * This handles cases where an administrator has already configured a
+     * redirect for the same path or the product is assigned a previously
+     * used slug.
+     */
+    await repository.softDelete({ fromPath: previousPath });
+
+    /**
+     * Flatten existing redirect chains.
+     *
+     * For example, if `/products/oldest` already redirects to
+     * `/products/old`, and `/products/old` is now changing to
+     * `/products/current`, the older redirect is updated to point directly
+     * to `/products/current`.
+     */
+    const inboundRedirects = await repository.find({
+      where: { toPath: previousPath },
+      lock: { mode: 'pessimistic_write' },
+    });
+
+    if (inboundRedirects.length > 0) {
+      for (const redirect of inboundRedirects) {
+        redirect.toPath = currentPath;
+      }
+
+      await repository.save(inboundRedirects);
+    }
+
+    /**
+     * Create the new permanent redirect.
+     *
+     * HTTP 301 is used because a product slug change represents a permanent
+     * URL migration rather than a temporary relocation.
+     */
+    await repository.save(
+      repository.create({
+        fromPath: previousPath,
+        toPath: currentPath,
+        statusCode: 301,
+      }),
+    );
+  }
+
+  /**
+   * Builds the relative storefront URL for a product slug.
+   *
+   * Keeping path construction in one place ensures slug collision checks
+   * and generated redirects always use exactly the same route convention.
+   *
+   * @param slug Product URL slug.
+   * @returns Product path without an origin or trailing slash.
+   *
+   * @example
+   * getProductPath('a4-paper') // '/products/a4-paper'
+   */
+  private getProductPath(slug: string): string {
+    return `/products/${slug}`;
+  }
+
+  /**
    * Converts Persian or Latin text into an ASCII URL slug.
    *
+   * Persian characters are transliterated before normalization. Unsupported
+   * characters and punctuation are converted into hyphen separators.
+   *
+   * The resulting slug is limited to 270 characters to match the product
+   * entity's slug column length.
+   *
    * @param value Source text.
+   * @returns A normalized URL-friendly string.
    */
   private slugify(value: string): string {
     const transliteration: Record<string, string> = {
@@ -973,9 +1270,13 @@ export class AdminProductsUpdateService {
   /**
    * Throws when an array contains duplicate values.
    *
+   * This helper is used by update operations to validate identifiers and
+   * other values that must be unique within a submitted collection.
+   *
    * @template T Type of the values being checked.
    * @param values Values to validate.
    * @param label Human-readable field label.
+   * @throws BadRequestException When duplicate values are found.
    */
   private assertUnique<T>(values: T[], label: string): void {
     if (new Set(values).size !== values.length) {

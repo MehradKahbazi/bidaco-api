@@ -1,15 +1,38 @@
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsInt, IsOptional, Max, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 /**
- * Defines query parameters for filtering and paginating public product listings.
+ * Supported sort orders for public product listings.
+ */
+export const PRODUCT_SORT_OPTIONS = [
+  'newest',
+  'popular',
+  'rating',
+  'price-asc',
+  'price-desc',
+] as const;
+
+/**
+ * Sort order accepted by the public products API.
+ */
+export type ProductSortOrder = (typeof PRODUCT_SORT_OPTIONS)[number];
+
+/**
+ * Defines query parameters for filtering, searching, sorting,
+ * and paginating public product listings.
  *
- * This DTO is intended to be used by public product listing endpoints.
- * It supports page-based pagination and an optional filter that restricts
- * results to products with available inventory.
- *
- * Query-string values are transformed into their expected JavaScript types
- * before validation.
+ * Query-string values are transformed into their expected JavaScript
+ * types before validation.
  *
  * @class ProductsQueryDto
  */
@@ -17,10 +40,7 @@ export class ProductsQueryDto {
   /**
    * The requested page number.
    *
-   * The value is converted to a number before validation.
-   * It must be an integer greater than or equal to 1.
-   *
-   * Defaults to 1 when the parameter is omitted.
+   * Defaults to 1 when omitted.
    *
    * @example 1
    */
@@ -31,12 +51,10 @@ export class ProductsQueryDto {
   page = 1;
 
   /**
-   * The maximum number of products returned per page.
+   * Maximum number of products returned per page.
    *
-   * The value is converted to a number before validation.
-   * It must be an integer between 1 and 100, inclusive.
-   *
-   * Defaults to 20 when the parameter is omitted.
+   * Must be an integer between 1 and 100.
+   * Defaults to 20.
    *
    * @example 20
    */
@@ -48,18 +66,14 @@ export class ProductsQueryDto {
   limit = 20;
 
   /**
-   * Determines whether the listing should include only products
-   * with available stock.
+   * Determines whether only products with available inventory
+   * should be returned.
    *
-   * Accepted query-string representations are:
-   * - `true` or `1`: enables the stock filter.
-   * - `false` or `0`: disables the stock filter.
+   * Accepted values:
+   * - true or 1: enable the stock filter.
+   * - false or 0: disable the stock filter.
    *
-   * The Transform decorator converts these representations into boolean
-   * values before IsBoolean validation.
-   *
-   * When omitted, the value defaults to false, so products without
-   * available stock are not excluded by this filter.
+   * Defaults to false.
    *
    * @example true
    */
@@ -77,4 +91,62 @@ export class ProductsQueryDto {
   })
   @IsBoolean()
   inStock = false;
+
+  /**
+   * Search phrase matched against product name and descriptions.
+   *
+   * Leading and trailing whitespace is removed.
+   * Empty strings are treated as an omitted search query.
+   *
+   * @example "کاغذ A4"
+   */
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(150)
+  q?: string;
+
+  /**
+   * Minimum product price.
+   *
+   * The value is compared against the lowest active variant price.
+   *
+   * @example 100000
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  minPrice?: number;
+
+  /**
+   * Maximum product price.
+   *
+   * The value is compared against the lowest active variant price.
+   *
+   * @example 500000
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  maxPrice?: number;
+
+  /**
+   * Determines the order in which matching products are returned.
+   *
+   * Supported values:
+   * - newest: newest products first.
+   * - popular: featured products and products with more reviews first.
+   * - rating: higher average rating first.
+   * - price-asc: lowest price first.
+   * - price-desc: highest price first.
+   *
+   * Defaults to newest.
+   *
+   * @example "price-asc"
+   */
+  @IsOptional()
+  @IsIn(PRODUCT_SORT_OPTIONS)
+  sort: ProductSortOrder = 'newest';
 }

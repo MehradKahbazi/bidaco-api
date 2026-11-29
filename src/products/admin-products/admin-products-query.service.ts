@@ -55,6 +55,14 @@ export class AdminProductsQueryService {
       .leftJoinAndSelect(
         'specifications.attributeValue',
         'specificationAttributeValue',
+      )
+      .leftJoinAndSelect(
+        'specifications.attributeValues',
+        'specificationAttributeValues',
+      )
+      .leftJoinAndSelect(
+        'specificationAttributeValues.attribute',
+        'specificationAttributeValueAttribute',
       );
 
     this.applyFilters(queryBuilder, query);
@@ -113,6 +121,9 @@ export class AdminProductsQueryService {
         specifications: {
           attribute: true,
           attributeValue: true,
+          attributeValues: {
+            attribute: true,
+          },
         },
       },
       order: {

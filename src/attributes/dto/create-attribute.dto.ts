@@ -102,6 +102,15 @@ export class CreateAttributeDto {
   searchable?: boolean;
 
   /**
+   * Determines whether the attribute is initially active.
+   *
+   * Defaults to true when omitted.
+   */
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+
+  /**
    * Controls the attribute's relative position in administration and catalog
    * interfaces. Lower values are displayed first.
    *

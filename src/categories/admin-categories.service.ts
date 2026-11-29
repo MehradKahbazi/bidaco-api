@@ -448,6 +448,7 @@ export class AdminCategoriesService {
       description: category.description,
       image: category.image,
       parentId: category.parent?.id ?? null,
+      active: category.active,
       createdAt: category.createdAt,
       updatedAt: category.updatedAt,
     };

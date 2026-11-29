@@ -25,6 +25,7 @@ import { ProductVariant } from '../entities/product-variant.entity';
 import { ProductStatus } from '../enums/product-status.enum';
 
 import { CreateProductDto } from '../dto/create-product.dto';
+import { AttributeType } from '../../attributes/enums/attribute-type.enum';
 
 /**
  * Creates products and their initial related records.
@@ -137,6 +138,9 @@ export class AdminProductsCreateService {
           specifications: {
             attribute: true,
             attributeValue: true,
+            attributeValues: {
+              attribute: true,
+            },
           },
         },
       });
@@ -521,8 +525,8 @@ export class AdminProductsCreateService {
   /**
    * Creates product-level specifications.
    *
-   * Only PRODUCT-scoped attributes are accepted. When an attribute value is
-   * provided, it must belong to the selected attribute.
+   * Only PRODUCT-scoped attributes are accepted.
+   * Supports both single-value and multi-value attribute selections.
    *
    * @param manager Transaction-scoped entity manager.
    * @param product Persisted product.
@@ -544,7 +548,7 @@ export class AdminProductsCreateService {
       where: attributeIds.map((id) => ({ id })),
     });
 
-    if (attributes.length !== attributeIds.length) {
+    if (attributes.length !== new Set(attributeIds).size) {
       throw new NotFoundException(
         'One or more specification attributes could not be found.',
       );
@@ -554,9 +558,18 @@ export class AdminProductsCreateService {
       attributes.map((attribute) => [attribute.id, attribute]),
     );
 
-    const valueIds = items
-      .map((item) => item.attributeValueId)
-      .filter((id): id is number => id !== undefined && id !== null);
+    /**
+     * Collects all single and multiple selected value IDs.
+     * A Set avoids duplicate database lookups.
+     */
+    const valueIds = [
+      ...new Set(
+        items.flatMap((item) => [
+          ...(item.attributeValueId != null ? [item.attributeValueId] : []),
+          ...(item.attributeValueIds ?? []),
+        ]),
+      ),
+    ];
 
     const values = valueIds.length
       ? await manager.getRepository(AttributeValue).find({
@@ -574,46 +587,84 @@ export class AdminProductsCreateService {
     }
 
     const valueById = new Map(values.map((value) => [value.id, value]));
-
     const repository = manager.getRepository(ProductSpecification);
 
-    await repository.save(
-      items.map((item) => {
-        const attribute = attributeById.get(item.attributeId);
+    const records = items.map((item) => {
+      const attribute = attributeById.get(item.attributeId);
 
-        if (!attribute) {
-          throw new NotFoundException('Attribute was not found.');
-        }
+      if (!attribute) {
+        throw new NotFoundException('Attribute was not found.');
+      }
 
-        if (attribute.scope !== AttributeScope.PRODUCT) {
-          throw new BadRequestException(
-            `Attribute "${attribute.name}" is not a product specification attribute.`,
+      if (attribute.scope !== AttributeScope.PRODUCT) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" is not a product specification attribute.`,
+        );
+      }
+
+      const selectedValueIds = item.attributeValueIds ?? [];
+
+      if (
+        attribute.type === AttributeType.MULTI_SELECT &&
+        item.attributeValueId != null
+      ) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" requires multiple values through attributeValueIds.`,
+        );
+      }
+
+      if (
+        attribute.type !== AttributeType.MULTI_SELECT &&
+        selectedValueIds.length > 0
+      ) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" does not support multiple values.`,
+        );
+      }
+
+      const attributeValue =
+        item.attributeValueId != null
+          ? (valueById.get(item.attributeValueId) ?? null)
+          : null;
+
+      if (attributeValue && attributeValue.attribute.id !== attribute.id) {
+        throw new BadRequestException(
+          `The selected value does not belong to attribute "${attribute.name}".`,
+        );
+      }
+
+      const attributeValues = selectedValueIds.map((valueId) => {
+        const selectedValue = valueById.get(valueId);
+
+        if (!selectedValue) {
+          throw new NotFoundException(
+            `Attribute value "${valueId}" was not found.`,
           );
         }
 
-        const attributeValue =
-          item.attributeValueId !== undefined && item.attributeValueId !== null
-            ? (valueById.get(item.attributeValueId) ?? null)
-            : null;
-
-        if (attributeValue && attributeValue.attribute.id !== attribute.id) {
+        if (selectedValue.attribute.id !== attribute.id) {
           throw new BadRequestException(
-            `The selected value does not belong to attribute "${attribute.name}".`,
+            `A selected value does not belong to attribute "${attribute.name}".`,
           );
         }
 
-        return repository.create({
-          product,
-          attribute,
-          attributeValue,
-          value: item.value ?? null,
-          numericValue:
-            item.numericValue === undefined || item.numericValue === null
-              ? null
-              : String(item.numericValue),
-        });
-      }),
-    );
+        return selectedValue;
+      });
+
+      return repository.create({
+        product,
+        attribute,
+        attributeValue,
+        attributeValues,
+        value: item.value ?? null,
+        numericValue:
+          item.numericValue === undefined || item.numericValue === null
+            ? null
+            : String(item.numericValue),
+      });
+    });
+
+    await repository.save(records);
   }
 
   /**

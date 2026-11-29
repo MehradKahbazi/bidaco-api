@@ -29,6 +29,9 @@ export class CategoryResponseDto {
 
   /** Category last-update timestamp. */
   updatedAt: Date;
+
+  /** Indicates whether the category is active in the storefront. */
+  active: boolean;
 }
 
 /**
