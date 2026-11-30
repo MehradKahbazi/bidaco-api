@@ -413,14 +413,21 @@ export class AttributesService {
   }
 
   /**
-   * Soft-deletes a value only when it is no longer referenced.
+   * Soft-deletes an attribute value only when it has never been referenced.
    *
-   * Both single-value and multi-value product specification relations are
-   * checked, as well as variant assignments.
+   * Historical references are included in dependency checks because
+   * soft-deleted records remain in the database.
+   *
+   * Checks:
+   * - Variant attribute assignments.
+   * - Single-value product specifications.
+   * - Multi-value product specifications.
    *
    * @param attributeId - Parent attribute ID.
    * @param valueId - Value primary key.
    * @returns Deleted value ID.
+   * @throws NotFoundException When the attribute or value does not exist.
+   * @throws ConflictException When any historical or active reference exists.
    */
   async removeValue(
     attributeId: number,
@@ -439,20 +446,29 @@ export class AttributesService {
       throw new NotFoundException('مقدار ویژگی موردنظر پیدا نشد.');
     }
 
+    /**
+     * Include soft-deleted assignments and specifications.
+     * Their database records and historical relationships still exist.
+     */
     const [variantUsage, singleSpecificationUsage, multipleSpecificationUsage] =
       await Promise.all([
         this.variantValuesRepository.count({
           where: {
             attributeValue: { id: valueId },
           },
+          withDeleted: true,
         }),
+
         this.specificationsRepository.count({
           where: {
             attributeValue: { id: valueId },
           },
+          withDeleted: true,
         }),
+
         this.specificationsRepository
           .createQueryBuilder('specification')
+          .withDeleted()
           .innerJoin('specification.attributeValues', 'attributeValue')
           .where('attributeValue.id = :valueId', { valueId })
           .getCount(),
@@ -464,7 +480,7 @@ export class AttributesService {
       multipleSpecificationUsage > 0
     ) {
       throw new ConflictException(
-        'این مقدار به دلیل استفاده در محصول یا تنوع قابل حذف نیست.',
+        'این مقدار به دلیل وجود وابستگی فعال یا تاریخی در محصول یا تنوع قابل حذف نیست.',
       );
     }
 
