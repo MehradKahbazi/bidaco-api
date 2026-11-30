@@ -18,6 +18,7 @@ import { CreateAttributeDto } from './dto/create-attribute.dto';
 import { UpdateAttributeDto } from './dto/update-attribute.dto';
 import { CreateAttributeValueDto } from './dto/create-attribute-value.dto';
 import { UpdateAttributeValueDto } from './dto/update-attribute-value.dto';
+import { AttributeScope } from './enums/attribute-scope.enum';
 
 /**
  * Implements administrative business logic for catalog attributes and values.
@@ -119,10 +120,13 @@ export class AttributesService {
    * @param dto - Validated attribute creation payload.
    * @returns The persisted attribute.
    * @throws ConflictException If the slug is already used.
+   * @throws BadRequestException If the type and scope combination is invalid.
    */
   async create(dto: CreateAttributeDto): Promise<Attribute> {
     const name = dto.name.trim();
     const slug = dto.slug.trim();
+
+    this.assertValidAttributeConfiguration(dto.type, dto.scope);
 
     await this.assertUniqueAttributeSlug(slug);
 
@@ -157,6 +161,11 @@ export class AttributesService {
    */
   async update(id: number, dto: UpdateAttributeDto): Promise<Attribute> {
     const attribute = await this.findOne(id);
+
+    const nextType = dto.type ?? attribute.type;
+    const nextScope = dto.scope ?? attribute.scope;
+
+    this.assertValidAttributeConfiguration(nextType, nextScope);
 
     if (dto.slug !== undefined) {
       const slug = dto.slug.trim();
@@ -573,6 +582,34 @@ export class AttributesService {
     if (!supportedTypes.includes(attribute.type)) {
       throw new BadRequestException(
         'فقط ویژگی‌های SELECT، MULTI_SELECT و COLOR می‌توانند مقدار از پیش تعریف‌شده داشته باشند.',
+      );
+    }
+  }
+
+  /**
+   * Validates whether an attribute type can be used with its selected scope.
+   *
+   * Variant attributes must use predefined selectable values because
+   * ProductVariant assignments reference AttributeValue records.
+   *
+   * @param type - Attribute value representation type.
+   * @param scope - Attribute usage scope.
+   * @throws BadRequestException When the configuration is unsupported.
+   */
+  private assertValidAttributeConfiguration(
+    type: AttributeType,
+    scope: AttributeScope,
+  ): void {
+    if (
+      scope === AttributeScope.VARIANT &&
+      ![
+        AttributeType.SELECT,
+        AttributeType.MULTI_SELECT,
+        AttributeType.COLOR,
+      ].includes(type)
+    ) {
+      throw new BadRequestException(
+        'ویژگی‌های تنوع محصول فقط می‌توانند از نوع SELECT، MULTI_SELECT یا COLOR باشند.',
       );
     }
   }
