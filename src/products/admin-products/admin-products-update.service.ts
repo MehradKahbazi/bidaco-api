@@ -538,20 +538,18 @@ export class AdminProductsUpdateService {
   }
 
   /**
-   * Replaces all attribute-value associations for a variant.
+   * Replaces all attribute-value assignments of a variant.
    *
-   * Only values belonging to VARIANT-scoped attributes are accepted.
-   * Existing associations are removed before the submitted associations
-   * are persisted. Because the method runs inside the product transaction,
-   * a validation or persistence error restores the previous associations.
+   * Only active VARIANT-scoped attributes with selectable types are accepted.
+   * SELECT and COLOR attributes accept one value, while MULTI_SELECT
+   * attributes can accept multiple values.
+   *
+   * Existing assignments are deleted only after all new assignments
+   * have passed validation.
    *
    * @param manager Transaction-scoped entity manager.
    * @param variant Target variant.
-   * @param attributes Submitted attribute assignments.
-   * @returns Resolves when all attribute assignments have been replaced.
-   * @throws NotFoundException When one or more attribute values do not exist.
-   * @throws BadRequestException When an attribute is not variant-scoped or
-   * duplicate attribute-value IDs are supplied.
+   * @param attributes New variant attribute assignments.
    */
   private async replaceVariantAttributes(
     manager: EntityManager,
@@ -560,11 +558,11 @@ export class AdminProductsUpdateService {
   ): Promise<void> {
     const repository = manager.getRepository(VariantAttributeValue);
 
-    await repository.delete({
-      variant: { id: variant.id },
-    });
-
     if (!attributes.length) {
+      await repository.delete({
+        variant: { id: variant.id },
+      });
+
       return;
     }
 
@@ -584,15 +582,65 @@ export class AdminProductsUpdateService {
       );
     }
 
-    const invalidValue = values.find(
-      (value) => value.attribute.scope !== AttributeScope.VARIANT,
-    );
+    const valueById = new Map(values.map((value) => [value.id, value]));
+    const attributeValueCounts = new Map<number, number>();
 
-    if (invalidValue) {
-      throw new BadRequestException(
-        `Attribute "${invalidValue.attribute.name}" is not a variant attribute.`,
+    for (const id of ids) {
+      const attributeValue = valueById.get(id);
+
+      if (!attributeValue) {
+        throw new NotFoundException(`Attribute value "${id}" was not found.`);
+      }
+
+      const attribute = attributeValue.attribute;
+
+      if (!attribute.active) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" is inactive.`,
+        );
+      }
+
+      if (attribute.scope !== AttributeScope.VARIANT) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" is not a variant attribute.`,
+        );
+      }
+
+      if (
+        attribute.type !== AttributeType.SELECT &&
+        attribute.type !== AttributeType.COLOR &&
+        attribute.type !== AttributeType.MULTI_SELECT
+      ) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" does not support predefined variant values.`,
+        );
+      }
+
+      attributeValueCounts.set(
+        attribute.id,
+        (attributeValueCounts.get(attribute.id) ?? 0) + 1,
       );
     }
+
+    for (const [attributeId, count] of attributeValueCounts) {
+      const attribute = values.find(
+        (value) => value.attribute.id === attributeId,
+      )?.attribute;
+
+      if (
+        attribute &&
+        attribute.type !== AttributeType.MULTI_SELECT &&
+        count > 1
+      ) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" accepts only one selected value.`,
+        );
+      }
+    }
+
+    await repository.delete({
+      variant: { id: variant.id },
+    });
 
     await repository.save(
       values.map((attributeValue) =>
@@ -605,34 +653,51 @@ export class AdminProductsUpdateService {
   }
 
   /**
-   * Applies stock quantity deltas to a variant in the requested warehouses.
+   * Applies stock quantity deltas to a product variant across warehouses.
    *
-   * Every non-zero delta creates an InventoryMovement record. A decrease is
-   * rejected if it would reduce physical quantity below zero or below the
-   * quantity already reserved for orders.
+   * Warehouse rows are locked before stock changes to prevent concurrent
+   * warehouse deactivation or deletion during inventory operations.
    *
-   * Existing stock rows are locked before their quantities are changed,
-   * preventing concurrent adjustments from overwriting one another.
+   * Existing stock rows are also locked before their quantities are updated.
+   * Every non-zero quantity delta creates a corresponding inventory movement.
    *
    * @param manager Transaction-scoped entity manager.
-   * @param variant Target variant.
+   * @param variant Target product variant.
    * @param stockUpdates Warehouse quantity deltas.
-   * @returns Resolves when all requested stock movements have been recorded.
-   * @throws BadRequestException When a warehouse is inactive, a decrease
-   * would produce a negative quantity, or reserved stock would be violated.
-   * @throws NotFoundException When a referenced warehouse cannot be resolved.
+   *
+   * @throws BadRequestException When duplicate warehouses are supplied,
+   * a warehouse is inactive, stock becomes negative, or reserved stock
+   * constraints would be violated.
+   * @throws NotFoundException When a referenced warehouse cannot be found.
    */
   private async applyStockDeltas(
     manager: EntityManager,
     variant: ProductVariant,
     stockUpdates: UpdateVariantStockDto[],
   ): Promise<void> {
+    if (!stockUpdates.length) {
+      return;
+    }
+
+    // Validate that each warehouse appears only once.
     const warehouseIds = stockUpdates.map((item) => item.warehouseId);
+
     this.assertUnique(warehouseIds, 'Stock warehouse IDs');
 
-    const warehouses = await manager.getRepository(Warehouse).find({
-      where: warehouseIds.map((id) => ({ id, active: true })),
-    });
+    // Lock warehouses in a consistent order to reduce deadlock risk.
+    const sortedWarehouseIds = [...warehouseIds].sort((a, b) => a - b);
+
+    const warehouseRepository = manager.getRepository(Warehouse);
+
+    const warehouses = await warehouseRepository
+      .createQueryBuilder('warehouse')
+      .where('warehouse.id IN (:...warehouseIds)', {
+        warehouseIds: sortedWarehouseIds,
+      })
+      .andWhere('warehouse.active = :active', { active: true })
+      .orderBy('warehouse.id', 'ASC')
+      .setLock('pessimistic_write')
+      .getMany();
 
     if (warehouses.length !== warehouseIds.length) {
       throw new BadRequestException(
@@ -650,6 +715,7 @@ export class AdminProductsUpdateService {
     for (const item of stockUpdates) {
       const delta = item.quantityDelta;
 
+      // Zero delta does not require a stock update or movement record.
       if (delta === 0) {
         continue;
       }
@@ -660,14 +726,21 @@ export class AdminProductsUpdateService {
         throw new NotFoundException('Warehouse was not found.');
       }
 
-      let stock = await stockRepository.findOne({
-        where: {
-          variant: { id: variant.id },
-          warehouse: { id: warehouse.id },
-        },
-        lock: { mode: 'pessimistic_write' },
-      });
+      // Lock the existing stock row before calculating the new quantity.
+      let stock = await stockRepository
+        .createQueryBuilder('stock')
+        .innerJoin('stock.variant', 'variant')
+        .innerJoin('stock.warehouse', 'warehouse')
+        .where('variant.id = :variantId', {
+          variantId: variant.id,
+        })
+        .andWhere('warehouse.id = :warehouseId', {
+          warehouseId: warehouse.id,
+        })
+        .setLock('pessimistic_write')
+        .getOne();
 
+      // A missing stock row can only be initialized by increasing stock.
       if (!stock) {
         if (delta < 0) {
           throw new BadRequestException(
@@ -686,21 +759,26 @@ export class AdminProductsUpdateService {
       const beforeQuantity = stock.quantity;
       const afterQuantity = beforeQuantity + delta;
 
+      // Stock quantity must never become negative.
       if (afterQuantity < 0) {
         throw new BadRequestException(
           `Stock in warehouse "${warehouse.name}" cannot become negative.`,
         );
       }
 
+      // Available stock must remain at least equal to reserved stock.
       if (afterQuantity < stock.reservedQuantity) {
         throw new BadRequestException(
           `Stock in warehouse "${warehouse.name}" cannot be reduced below its reserved quantity.`,
         );
       }
 
+      // Persist the updated stock quantity.
       stock.quantity = afterQuantity;
+
       await stockRepository.save(stock);
 
+      // Record the inventory movement in the same transaction.
       await movementRepository.save(
         movementRepository.create({
           variantId: variant.id,
@@ -799,9 +877,20 @@ export class AdminProductsUpdateService {
   /**
    * Replaces all product-level specifications.
    *
-   * Supports both single-value attributes and MULTI_SELECT attributes.
+   * Only active PRODUCT-scoped attributes are accepted.
+   *
+   * Each attribute type has its own value representation:
+   * - TEXT: textual value.
+   * - NUMBER: numeric value.
+   * - BOOLEAN: textual "true" or "false".
+   * - SELECT / COLOR: one predefined attribute value.
+   * - MULTI_SELECT: multiple predefined attribute values.
+   *
    * All submitted attributes and values are validated before existing
    * specifications are deleted.
+   *
+   * The surrounding product update transaction guarantees that a failed
+   * persistence operation rolls back the replacement.
    *
    * @param manager Transaction-scoped entity manager.
    * @param product Target product.
@@ -833,10 +922,6 @@ export class AdminProductsUpdateService {
       attributes.map((attribute) => [attribute.id, attribute]),
     );
 
-    /**
-     * Collects all selected value IDs from both single-value
-     * and multi-value specifications.
-     */
     const valueIds = [
       ...new Set(
         items.flatMap((item) => [
@@ -874,6 +959,12 @@ export class AdminProductsUpdateService {
         throw new NotFoundException('Attribute was not found.');
       }
 
+      if (!attribute.active) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" is inactive.`,
+        );
+      }
+
       if (attribute.scope !== AttributeScope.PRODUCT) {
         throw new BadRequestException(
           `Attribute "${attribute.name}" is not a product specification attribute.`,
@@ -887,72 +978,163 @@ export class AdminProductsUpdateService {
         `Selected values for attribute "${attribute.name}"`,
       );
 
-      if (
-        attribute.type === AttributeType.MULTI_SELECT &&
-        item.attributeValueId != null
-      ) {
-        throw new BadRequestException(
-          `Attribute "${attribute.name}" requires attributeValueIds.`,
-        );
-      }
+      const hasSingleValue = item.attributeValueId != null;
+      const hasMultipleValues = selectedValueIds.length > 0;
+      const hasTextValue = item.value != null;
+      const hasNumericValue = item.numericValue != null;
 
-      if (
-        attribute.type !== AttributeType.MULTI_SELECT &&
-        selectedValueIds.length > 0
-      ) {
-        throw new BadRequestException(
-          `Attribute "${attribute.name}" does not support multiple values.`,
-        );
-      }
-
-      const attributeValue =
-        item.attributeValueId != null
-          ? (valueById.get(item.attributeValueId) ?? null)
-          : null;
-
-      if (attributeValue && attributeValue.attribute.id !== attribute.id) {
-        throw new BadRequestException(
-          `The selected value does not belong to attribute "${attribute.name}".`,
-        );
-      }
-
-      const attributeValues = selectedValueIds.map((valueId) => {
-        const selectedValue = valueById.get(valueId);
-
-        if (!selectedValue) {
-          throw new NotFoundException(
-            `Attribute value ${valueId} was not found.`,
-          );
-        }
-
-        if (selectedValue.attribute.id !== attribute.id) {
+      const rejectUnexpectedValues = (
+        allow: Array<'single' | 'multiple' | 'text' | 'numeric'>,
+      ) => {
+        if (hasSingleValue && !allow.includes('single')) {
           throw new BadRequestException(
-            `A selected value does not belong to attribute "${attribute.name}".`,
+            `Attribute "${attribute.name}" does not accept a single predefined value.`,
           );
         }
 
-        return selectedValue;
-      });
+        if (hasMultipleValues && !allow.includes('multiple')) {
+          throw new BadRequestException(
+            `Attribute "${attribute.name}" does not accept multiple predefined values.`,
+          );
+        }
+
+        if (hasTextValue && !allow.includes('text')) {
+          throw new BadRequestException(
+            `Attribute "${attribute.name}" does not accept a textual value.`,
+          );
+        }
+
+        if (hasNumericValue && !allow.includes('numeric')) {
+          throw new BadRequestException(
+            `Attribute "${attribute.name}" does not accept a numeric value.`,
+          );
+        }
+      };
+
+      let attributeValue: AttributeValue | null = null;
+      let attributeValues: AttributeValue[] = [];
+      let normalizedTextValue: string | null = null;
+      let normalizedNumericValue: string | null = null;
+
+      switch (attribute.type) {
+        case AttributeType.TEXT: {
+          rejectUnexpectedValues(['text']);
+
+          if (!hasTextValue || !item.value?.trim()) {
+            throw new BadRequestException(
+              `Attribute "${attribute.name}" requires a textual value.`,
+            );
+          }
+
+          normalizedTextValue = item.value.trim();
+          break;
+        }
+
+        case AttributeType.NUMBER: {
+          rejectUnexpectedValues(['numeric']);
+
+          if (!hasNumericValue) {
+            throw new BadRequestException(
+              `Attribute "${attribute.name}" requires a numeric value.`,
+            );
+          }
+
+          normalizedNumericValue = String(item.numericValue);
+          break;
+        }
+
+        case AttributeType.BOOLEAN: {
+          rejectUnexpectedValues(['text']);
+
+          const booleanValue = item.value?.trim().toLowerCase();
+
+          if (booleanValue !== 'true' && booleanValue !== 'false') {
+            throw new BadRequestException(
+              `Attribute "${attribute.name}" requires "true" or "false".`,
+            );
+          }
+
+          normalizedTextValue = booleanValue;
+          break;
+        }
+
+        case AttributeType.SELECT:
+        case AttributeType.COLOR: {
+          rejectUnexpectedValues(['single']);
+
+          if (!hasSingleValue) {
+            throw new BadRequestException(
+              `Attribute "${attribute.name}" requires one predefined value.`,
+            );
+          }
+
+          attributeValue = valueById.get(item.attributeValueId!) ?? null;
+
+          if (!attributeValue) {
+            throw new NotFoundException(
+              `Attribute value "${item.attributeValueId}" was not found.`,
+            );
+          }
+
+          if (attributeValue.attribute.id !== attribute.id) {
+            throw new BadRequestException(
+              `The selected value does not belong to attribute "${attribute.name}".`,
+            );
+          }
+
+          break;
+        }
+
+        case AttributeType.MULTI_SELECT: {
+          rejectUnexpectedValues(['multiple']);
+
+          if (!hasMultipleValues) {
+            throw new BadRequestException(
+              `Attribute "${attribute.name}" requires at least one selected value.`,
+            );
+          }
+
+          attributeValues = selectedValueIds.map((valueId) => {
+            const selectedValue = valueById.get(valueId);
+
+            if (!selectedValue) {
+              throw new NotFoundException(
+                `Attribute value "${valueId}" was not found.`,
+              );
+            }
+
+            if (selectedValue.attribute.id !== attribute.id) {
+              throw new BadRequestException(
+                `A selected value does not belong to attribute "${attribute.name}".`,
+              );
+            }
+
+            return selectedValue;
+          });
+
+          break;
+        }
+
+        default: {
+          throw new BadRequestException(
+            `Attribute "${attribute.name}" has an unsupported type.`,
+          );
+        }
+      }
 
       return repository.create({
         product,
         attribute,
         attributeValue,
         attributeValues,
-        value: item.value ?? null,
-        numericValue:
-          item.numericValue === undefined || item.numericValue === null
-            ? null
-            : String(item.numericValue),
+        value: normalizedTextValue,
+        numericValue: normalizedNumericValue,
       });
     });
 
     /**
      * Existing records are deleted only after all new records
      * have passed validation.
-     *
-     * The surrounding product update transaction guarantees
-     * that a failed save rolls back the deletion as well.
      */
     await repository.delete({
       product: { id: product.id },
@@ -990,12 +1172,15 @@ export class AdminProductsUpdateService {
   }
 
   /**
-   * Finds a brand by ID.
+   * Finds a brand by ID and ensures that it is active.
+   *
+   * Inactive brands cannot be assigned to products during updates.
    *
    * @param manager Transaction-scoped entity manager.
    * @param id Brand identifier.
-   * @returns The matching brand.
+   * @returns The matching active brand.
    * @throws NotFoundException When the brand does not exist.
+   * @throws BadRequestException When the brand is inactive.
    */
   private async getBrand(manager: EntityManager, id: number): Promise<Brand> {
     const brand = await manager.getRepository(Brand).findOne({
@@ -1003,7 +1188,13 @@ export class AdminProductsUpdateService {
     });
 
     if (!brand) {
-      throw new NotFoundException(`Brand ${id} was not found.`);
+      throw new NotFoundException('برند موردنظر پیدا نشد');
+    }
+
+    if (!brand.active) {
+      throw new BadRequestException(
+        'امکان اختصاص برند غیرفعال به محصول وجود ندارد',
+      );
     }
 
     return brand;

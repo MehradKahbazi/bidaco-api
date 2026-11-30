@@ -1,13 +1,16 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsInt,
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -43,9 +46,14 @@ export class UpdateProductVariantDto {
 
   /**
    * Unique stock keeping unit assigned to the variant.
+   *
+   * When supplied, it must not be empty or whitespace-only.
    */
-  @IsOptional()
+  @ValidateIf((_object, value) => value !== undefined)
   @IsString()
+  @Matches(/\S/, {
+    message: 'SKU must not be empty.',
+  })
   @MaxLength(100)
   sku?: string;
 
@@ -117,6 +125,7 @@ export class UpdateProductVariantDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(0)
   sortOrder?: number | null;
 
   /**
@@ -124,9 +133,13 @@ export class UpdateProductVariantDto {
    *
    * Omitted means no changes. An empty array removes existing
    * attribute assignments.
+   * Duplicate attributeValueId values are rejected.
    */
   @IsOptional()
   @IsArray()
+  @ArrayUnique((item: CreateVariantAttributeDto) => item.attributeValueId, {
+    message: 'Duplicate variant attribute values are not allowed.',
+  })
   @ValidateNested({ each: true })
   @Type(() => CreateVariantAttributeDto)
   attributes?: CreateVariantAttributeDto[];
@@ -134,12 +147,15 @@ export class UpdateProductVariantDto {
   /**
    * Stock adjustments for the variant.
    *
-   * Omitted means no stock changes. An empty array also means
-   * no stock changes because stock must be modified through
-   * explicit quantity deltas, not by replacing stock records.
+   * Omitted means no stock changes.
+   * An empty array means no stock changes.
+   * Each warehouse can appear only once per variant.
    */
   @IsOptional()
   @IsArray()
+  @ArrayUnique((item: UpdateVariantStockDto) => item.warehouseId, {
+    message: 'A warehouse can only be specified once per variant.',
+  })
   @ValidateNested({ each: true })
   @Type(() => UpdateVariantStockDto)
   stocks?: UpdateVariantStockDto[];

@@ -20,6 +20,7 @@ import { Permissions } from '../common/decorators/permissions.decorator';
 import { AdminCategoriesService } from './admin-categories.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
+import { PositiveCategoryIdPipe } from './pipes/positive-category-id.pipe';
 
 /**
  * Exposes authenticated category management endpoints.
@@ -63,7 +64,7 @@ export class AdminCategoriesController {
   @Permissions('categories.read')
   @ApiOperation({ summary: 'Get category details for administration' })
   @ApiParam({ name: 'id', type: Number })
-  findOne(@Param('id', ParseIntPipe) id: number) {
+  findOne(@Param('id', ParseIntPipe, PositiveCategoryIdPipe) id: number) {
     return this.adminCategoriesService.findOne(id);
   }
 
@@ -92,7 +93,7 @@ export class AdminCategoriesController {
   @ApiOperation({ summary: 'Update a category' })
   @ApiParam({ name: 'id', type: Number })
   update(
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe, PositiveCategoryIdPipe) id: number,
     @Body() dto: UpdateCategoryDto,
   ) {
     return this.adminCategoriesService.update(id, dto);
@@ -108,7 +109,7 @@ export class AdminCategoriesController {
   @Permissions('categories.delete')
   @ApiOperation({ summary: 'Soft-delete an empty category' })
   @ApiParam({ name: 'id', type: Number })
-  remove(@Param('id', ParseIntPipe) id: number) {
+  remove(@Param('id', ParseIntPipe, PositiveCategoryIdPipe) id: number) {
     return this.adminCategoriesService.remove(id);
   }
 }

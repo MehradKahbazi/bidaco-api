@@ -3,6 +3,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
   MinLength,
@@ -20,6 +21,9 @@ export class CreateCategoryDto {
   @IsString()
   @MinLength(1)
   @MaxLength(200)
+  @Matches(/\S/, {
+    message: 'نام دسته‌بندی نمی‌تواند خالی باشد',
+  })
   name: string;
 
   /** Optional URL-friendly identifier. */
@@ -27,6 +31,9 @@ export class CreateCategoryDto {
   @IsString()
   @MinLength(1)
   @MaxLength(220)
+  @Matches(/\S/, {
+    message: 'اسلاگ دسته‌بندی نمی‌تواند فقط شامل فاصله باشد',
+  })
   slug?: string;
 
   /** Optional category description. */

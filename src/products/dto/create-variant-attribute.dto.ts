@@ -14,8 +14,10 @@ export class CreateVariantAttributeDto {
   /**
    * Identifier of the existing attribute value.
    *
-   * The application must verify that the value exists and belongs
-   * to a VARIANT-scoped attribute.
+   * Must be a positive integer.
+   * The application service verifies that the value exists, belongs
+   * to an active VARIANT-scoped attribute, and is compatible with
+   * the attribute type.
    */
   @Type(() => Number)
   @IsInt()

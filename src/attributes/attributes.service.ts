@@ -5,12 +5,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 
 import { Attribute } from './entities/attribute.entity';
 import { AttributeValue } from './entities/attribute-value.entity';
 import { VariantAttributeValue } from './entities/variant-attribute-value.entity';
-
 import { ProductSpecification } from '../products/entities/product-specification.entity';
 
 import { AttributeType } from './enums/attribute-type.enum';
@@ -29,48 +28,35 @@ import { UpdateAttributeValueDto } from './dto/update-attribute-value.dto';
  *
  * The service is responsible for:
  * - Creating and maintaining attribute definitions.
- * - Managing selectable values belonging to an attribute.
- * - Enforcing slug and value uniqueness at the application level.
- * - Preventing invalid scope changes.
- * - Preventing deletion of records that are still referenced by products
- *   or variants.
- *
- * Product and variant assignment is handled by the Products module. This
- * service manages the reusable attribute definitions and their values.
+ * - Managing selectable values belonging to attributes.
+ * - Enforcing uniqueness, including soft-deleted records.
+ * - Preventing invalid scope and type changes.
+ * - Preventing deletion of records referenced by products or variants.
+ * - Translating database duplicate-key errors into API conflicts.
  */
 @Injectable()
 export class AttributesService {
   constructor(
     /**
      * Repository for attribute definitions.
-     *
-     * Used for attribute CRUD operations and loading the associated values.
      */
     @InjectRepository(Attribute)
     private readonly attributesRepository: Repository<Attribute>,
 
     /**
      * Repository for predefined attribute values.
-     *
-     * Used to create, update, and remove selectable options.
      */
     @InjectRepository(AttributeValue)
     private readonly valuesRepository: Repository<AttributeValue>,
 
     /**
      * Repository for variant-to-attribute-value assignments.
-     *
-     * Used to determine whether a value or attribute is referenced by
-     * product variants before allowing destructive operations.
      */
     @InjectRepository(VariantAttributeValue)
     private readonly variantValuesRepository: Repository<VariantAttributeValue>,
 
     /**
      * Repository for product-level attribute specifications.
-     *
-     * ProductSpecification can reference an attribute directly and may also
-     * reference one of its predefined AttributeValue records.
      */
     @InjectRepository(ProductSpecification)
     private readonly specificationsRepository: Repository<ProductSpecification>,
@@ -79,11 +65,9 @@ export class AttributesService {
   /**
    * Retrieves all attributes together with their selectable values.
    *
-   * Both attributes and their values are ordered by sortOrder, with the
-   * database ID used as a stable secondary ordering key.
+   * Both attributes and values are ordered by sortOrder and then ID.
    *
-   * The returned entities are intended for administrative interfaces that
-   * need to populate attribute selectors and configuration screens.
+   * @returns All non-deleted attributes and their non-deleted values.
    */
   async findAll(): Promise<Attribute[]> {
     return this.attributesRepository.find({
@@ -102,11 +86,11 @@ export class AttributesService {
   }
 
   /**
-   * Retrieves one attribute and all of its selectable values.
+   * Retrieves one attribute and its selectable values.
    *
-   * @param id - Primary key of the requested attribute.
-   * @returns The attribute with its values.
-   * @throws NotFoundException If no matching attribute exists.
+   * @param id - Attribute primary key.
+   * @returns The requested attribute.
+   * @throws NotFoundException If the attribute does not exist.
    */
   async findOne(id: number): Promise<Attribute> {
     const attribute = await this.attributesRepository.findOne({
@@ -123,7 +107,7 @@ export class AttributesService {
     });
 
     if (!attribute) {
-      throw new NotFoundException(`Attribute ${id} was not found.`);
+      throw new NotFoundException('ویژگی موردنظر پیدا نشد.');
     }
 
     return attribute;
@@ -132,51 +116,44 @@ export class AttributesService {
   /**
    * Creates a new attribute definition.
    *
-   * The method normalizes whitespace around the name and slug, checks slug
-   * uniqueness, and applies explicit defaults for optional configuration
-   * fields.
-   *
    * @param dto - Validated attribute creation payload.
    * @returns The persisted attribute.
-   * @throws ConflictException If another attribute already uses the slug.
+   * @throws ConflictException If the slug is already used.
    */
   async create(dto: CreateAttributeDto): Promise<Attribute> {
+    const name = dto.name.trim();
     const slug = dto.slug.trim();
 
     await this.assertUniqueAttributeSlug(slug);
 
     const attribute = this.attributesRepository.create({
-      name: dto.name.trim(),
+      name,
       slug,
       type: dto.type,
       scope: dto.scope,
-      unit: dto.unit ?? null,
+      unit: dto.unit?.trim() || null,
       filterable: dto.filterable ?? false,
       searchable: dto.searchable ?? false,
       sortOrder: dto.sortOrder ?? 0,
       active: dto.active ?? true,
     });
 
-    return this.attributesRepository.save(attribute);
+    try {
+      return await this.attributesRepository.save(attribute);
+    } catch (error) {
+      this.handleDuplicateEntry(error, 'ویژگی دیگری با این شناسه وجود دارد.');
+    }
   }
 
   /**
    * Applies a partial update to an existing attribute.
    *
-   * Omitted fields are not modified. Explicit null is supported for nullable
-   * fields such as unit.
+   * Scope and type changes are rejected when existing catalog data depends
+   * on the current configuration.
    *
-   * Changing scope requires special care: an attribute assigned to variants
-   * cannot become a product-level attribute, and an attribute referenced by
-   * product specifications cannot become a variant-level attribute.
-   *
-   * @param id - Primary key of the attribute to update.
-   * @param dto - Fields to change.
+   * @param id - Attribute primary key.
+   * @param dto - Fields to update.
    * @returns The updated attribute.
-   * @throws NotFoundException If the attribute does not exist.
-   * @throws ConflictException If the requested slug is already in use.
-   * @throws BadRequestException If a scope change would invalidate existing
-   * assignments.
    */
   async update(id: number, dto: UpdateAttributeDto): Promise<Attribute> {
     const attribute = await this.findOne(id);
@@ -208,23 +185,50 @@ export class AttributesService {
 
       if (variantUsage > 0 || specificationUsage > 0) {
         throw new BadRequestException(
-          'The attribute scope cannot be changed while the attribute is in use.',
+          'نوع کاربرد این ویژگی به دلیل استفاده در محصولات یا تنوع‌ها قابل تغییر نیست.',
         );
       }
 
       attribute.scope = dto.scope;
     }
 
+    if (dto.type !== undefined && dto.type !== attribute.type) {
+      const [valueCount, variantUsage, specificationUsage] = await Promise.all([
+        this.valuesRepository.count({
+          where: {
+            attribute: { id },
+          },
+          withDeleted: true,
+        }),
+        this.variantValuesRepository.count({
+          where: {
+            attributeValue: {
+              attribute: { id },
+            },
+          },
+        }),
+        this.specificationsRepository.count({
+          where: {
+            attribute: { id },
+          },
+        }),
+      ]);
+
+      if (valueCount > 0 || variantUsage > 0 || specificationUsage > 0) {
+        throw new BadRequestException(
+          'نوع ویژگی تا زمانی که مقدار یا ارجاع وابسته داشته باشد قابل تغییر نیست.',
+        );
+      }
+
+      attribute.type = dto.type;
+    }
+
     if (dto.name !== undefined) {
       attribute.name = dto.name.trim();
     }
 
-    if (dto.type !== undefined) {
-      attribute.type = dto.type;
-    }
-
     if (dto.unit !== undefined) {
-      attribute.unit = dto.unit ?? null;
+      attribute.unit = dto.unit?.trim() || null;
     }
 
     if (dto.filterable !== undefined) {
@@ -243,21 +247,21 @@ export class AttributesService {
       attribute.sortOrder = dto.sortOrder;
     }
 
-    return this.attributesRepository.save(attribute);
+    try {
+      return await this.attributesRepository.save(attribute);
+    } catch (error) {
+      this.handleDuplicateEntry(error, 'ویژگی دیگری با این شناسه وجود دارد.');
+    }
   }
 
   /**
-   * Soft-deletes an attribute that is not referenced by catalog data.
+   * Soft-deletes an attribute only when it has no values or product references.
    *
-   * The operation is rejected if the attribute still has selectable values
-   * or product specifications. This avoids relying on database cascade
-   * behavior to remove records that may be meaningful to the catalog.
+   * Soft-deleted values are also counted because their database rows and
+   * unique constraints still exist.
    *
-   * @param id - Primary key of the attribute to delete.
-   * @returns A confirmation containing the deleted attribute ID.
-   * @throws NotFoundException If the attribute does not exist.
-   * @throws ConflictException If values or product specifications still
-   * reference the attribute.
+   * @param id - Attribute primary key.
+   * @returns Deleted attribute ID.
    */
   async remove(id: number): Promise<{ id: number; deleted: true }> {
     const attribute = await this.findOne(id);
@@ -267,6 +271,7 @@ export class AttributesService {
         where: {
           attribute: { id },
         },
+        withDeleted: true,
       }),
       this.specificationsRepository.count({
         where: {
@@ -277,7 +282,7 @@ export class AttributesService {
 
     if (valueCount > 0 || specificationCount > 0) {
       throw new ConflictException(
-        'This attribute cannot be deleted while it has values or product references.',
+        'این ویژگی تا زمانی که دارای مقدار یا وابستگی به محصول باشد قابل حذف نیست.',
       );
     }
 
@@ -292,25 +297,11 @@ export class AttributesService {
   /**
    * Creates a selectable value under an existing attribute.
    *
-   * Only attribute types that represent predefined options may have
-   * AttributeValue records:
-   * - SELECT
-   * - MULTI_SELECT
-   * - COLOR
-   *
-   * TEXT, NUMBER, and BOOLEAN attributes represent values directly and
-   * therefore do not use this collection.
-   *
-   * The combination of attribute and value must be unique.
+   * Only SELECT, MULTI_SELECT, and COLOR attributes support predefined values.
    *
    * @param attributeId - Parent attribute ID.
-   * @param dto - Validated value creation payload.
+   * @param dto - Value creation payload.
    * @returns The persisted attribute value.
-   * @throws NotFoundException If the parent attribute does not exist.
-   * @throws BadRequestException If the attribute type does not support
-   * predefined values.
-   * @throws ConflictException If the value already exists under this
-   * attribute.
    */
   async createValue(
     attributeId: number,
@@ -318,51 +309,45 @@ export class AttributesService {
   ): Promise<AttributeValue> {
     const attribute = await this.findOne(attributeId);
 
+    if (!attribute.active) {
+      throw new BadRequestException(
+        'امکان افزودن مقدار به ویژگی غیرفعال وجود ندارد.',
+      );
+    }
+
     this.assertAttributeSupportsValues(attribute);
 
     const normalizedValue = dto.value.trim();
 
-    const existing = await this.valuesRepository.findOne({
-      where: {
-        attribute: { id: attributeId },
-        value: normalizedValue,
-      },
-    });
-
-    if (existing) {
-      throw new ConflictException(
-        'This value already exists for the selected attribute.',
-      );
-    }
+    await this.assertUniqueAttributeValue(attributeId, normalizedValue);
 
     const value = this.valuesRepository.create({
       attribute,
       value: normalizedValue,
-      slug: dto.slug?.trim() ?? null,
-      colorHex: dto.colorHex ?? null,
+      slug: dto.slug?.trim() || null,
+      colorHex: dto.colorHex?.trim() || null,
       sortOrder: dto.sortOrder ?? 0,
     });
 
-    return this.valuesRepository.save(value);
+    try {
+      return await this.valuesRepository.save(value);
+    } catch (error) {
+      this.handleDuplicateEntry(
+        error,
+        'این مقدار قبلاً برای ویژگی انتخاب‌شده ثبت شده است.',
+      );
+    }
   }
 
   /**
-   * Partially updates a selectable value belonging to an attribute.
+   * Updates a selectable value belonging to the specified attribute.
    *
-   * The parent attribute ID is part of the route so a value cannot be
-   * accidentally updated through an unrelated attribute endpoint.
+   * Existing product and variant assignments are preserved.
    *
-   * The method preserves all existing product and variant assignments.
-   * Changing the display value is allowed only if it does not create a
-   * duplicate value under the same parent attribute.
-   *
-   * @param attributeId - ID of the parent attribute.
-   * @param valueId - ID of the value to update.
-   * @param dto - Fields to change.
+   * @param attributeId - Parent attribute ID.
+   * @param valueId - Value primary key.
+   * @param dto - Fields to update.
    * @returns The updated attribute value.
-   * @throws NotFoundException If the parent attribute or value does not exist.
-   * @throws ConflictException If the new value duplicates another value
-   * belonging to the same attribute.
    */
   async updateValue(
     attributeId: number,
@@ -379,58 +364,54 @@ export class AttributesService {
     });
 
     if (!value) {
-      throw new NotFoundException(`Attribute value ${valueId} was not found.`);
+      throw new NotFoundException('مقدار ویژگی موردنظر پیدا نشد.');
     }
 
     if (dto.value !== undefined) {
       const normalizedValue = dto.value.trim();
 
       if (normalizedValue !== value.value) {
-        const duplicate = await this.valuesRepository.findOne({
-          where: {
-            attribute: { id: attributeId },
-            value: normalizedValue,
-          },
-        });
-
-        if (duplicate) {
-          throw new ConflictException(
-            'This value already exists for the selected attribute.',
-          );
-        }
+        await this.assertUniqueAttributeValue(
+          attributeId,
+          normalizedValue,
+          valueId,
+        );
 
         value.value = normalizedValue;
       }
     }
 
     if (dto.slug !== undefined) {
-      value.slug = dto.slug?.trim() ?? null;
+      value.slug = dto.slug?.trim() || null;
     }
 
     if (dto.colorHex !== undefined) {
-      value.colorHex = dto.colorHex ?? null;
+      value.colorHex = dto.colorHex?.trim() || null;
     }
 
     if (dto.sortOrder !== undefined) {
       value.sortOrder = dto.sortOrder;
     }
 
-    return this.valuesRepository.save(value);
+    try {
+      return await this.valuesRepository.save(value);
+    } catch (error) {
+      this.handleDuplicateEntry(
+        error,
+        'این مقدار قبلاً برای ویژگی انتخاب‌شده ثبت شده است.',
+      );
+    }
   }
 
   /**
-   * Soft-deletes a selectable value only when it is no longer referenced.
+   * Soft-deletes a value only when it is no longer referenced.
    *
-   * Attribute values may be assigned to product variants through
-   * VariantAttributeValue or used by product specifications through
-   * ProductSpecification. Both relationships are checked before deletion.
+   * Both single-value and multi-value product specification relations are
+   * checked, as well as variant assignments.
    *
-   * @param attributeId - ID of the parent attribute.
-   * @param valueId - ID of the value to delete.
-   * @returns A confirmation containing the deleted value ID.
-   * @throws NotFoundException If the parent attribute or value does not exist.
-   * @throws ConflictException If a variant or product specification still
-   * references the value.
+   * @param attributeId - Parent attribute ID.
+   * @param valueId - Value primary key.
+   * @returns Deleted value ID.
    */
   async removeValue(
     attributeId: number,
@@ -446,25 +427,35 @@ export class AttributesService {
     });
 
     if (!value) {
-      throw new NotFoundException(`Attribute value ${valueId} was not found.`);
+      throw new NotFoundException('مقدار ویژگی موردنظر پیدا نشد.');
     }
 
-    const [variantUsage, specificationUsage] = await Promise.all([
-      this.variantValuesRepository.count({
-        where: {
-          attributeValue: { id: valueId },
-        },
-      }),
-      this.specificationsRepository.count({
-        where: {
-          attributeValue: { id: valueId },
-        },
-      }),
-    ]);
+    const [variantUsage, singleSpecificationUsage, multipleSpecificationUsage] =
+      await Promise.all([
+        this.variantValuesRepository.count({
+          where: {
+            attributeValue: { id: valueId },
+          },
+        }),
+        this.specificationsRepository.count({
+          where: {
+            attributeValue: { id: valueId },
+          },
+        }),
+        this.specificationsRepository
+          .createQueryBuilder('specification')
+          .innerJoin('specification.attributeValues', 'attributeValue')
+          .where('attributeValue.id = :valueId', { valueId })
+          .getCount(),
+      ]);
 
-    if (variantUsage > 0 || specificationUsage > 0) {
+    if (
+      variantUsage > 0 ||
+      singleSpecificationUsage > 0 ||
+      multipleSpecificationUsage > 0
+    ) {
       throw new ConflictException(
-        'This value cannot be deleted while it is used by a product or variant.',
+        'این مقدار به دلیل استفاده در محصول یا تنوع قابل حذف نیست.',
       );
     }
 
@@ -477,14 +468,13 @@ export class AttributesService {
   }
 
   /**
-   * Ensures that an attribute slug is not assigned to another attribute.
+   * Ensures that an attribute slug is not used by another record.
    *
-   * When updating an attribute, its own ID is excluded from the uniqueness
-   * check so the current slug can be retained.
+   * Soft-deleted records are included because the database unique index
+   * still applies to them.
    *
-   * @param slug - Normalized slug to validate.
-   * @param exceptId - Optional attribute ID excluded from the check.
-   * @throws ConflictException If another attribute already owns the slug.
+   * @param slug - Normalized slug.
+   * @param exceptId - Optional current attribute ID.
    */
   private async assertUniqueAttributeSlug(
     slug: string,
@@ -494,25 +484,84 @@ export class AttributesService {
       where: {
         slug: slug.trim(),
       },
+      withDeleted: true,
+    });
+
+    if (existing && existing.id !== exceptId) {
+      throw new ConflictException('ویژگی دیگری با این شناسه وجود دارد.');
+    }
+  }
+
+  /**
+   * Ensures that a value is unique within its parent attribute.
+   *
+   * Soft-deleted values are included because the database unique constraint
+   * does not ignore their deletedAt column.
+   *
+   * @param attributeId - Parent attribute ID.
+   * @param value - Normalized value.
+   * @param exceptId - Optional current value ID.
+   */
+  private async assertUniqueAttributeValue(
+    attributeId: number,
+    value: string,
+    exceptId?: number,
+  ): Promise<void> {
+    const existing = await this.valuesRepository.findOne({
+      where: {
+        attribute: { id: attributeId },
+        value,
+      },
+      withDeleted: true,
     });
 
     if (existing && existing.id !== exceptId) {
       throw new ConflictException(
-        'An attribute with this slug already exists.',
+        'این مقدار قبلاً برای ویژگی انتخاب‌شده ثبت شده است.',
       );
     }
   }
 
   /**
-   * Verifies that an attribute type supports predefined selectable values.
+   * Checks whether the database error represents a duplicate-key violation.
    *
-   * SELECT, MULTI_SELECT, and COLOR attributes use AttributeValue records.
-   * TEXT, NUMBER, and BOOLEAN attributes represent their values directly
-   * and must not receive selectable-value records.
+   * Supports common MySQL driver error formats.
    *
-   * @param attribute - Attribute whose type must be checked.
-   * @throws BadRequestException If the attribute type does not support
-   * predefined values.
+   * @param error - Error thrown by TypeORM or the database driver.
+   * @param message - API conflict message.
+   * @throws ConflictException When a duplicate-key error is detected.
+   */
+  private handleDuplicateEntry(error: unknown, message: string): never {
+    if (
+      error instanceof QueryFailedError &&
+      this.isDuplicateEntryError(error)
+    ) {
+      throw new ConflictException(message);
+    }
+
+    throw error;
+  }
+
+  /**
+   * Detects MySQL duplicate-entry errors.
+   *
+   * @param error - TypeORM query failure.
+   * @returns Whether the error represents a duplicate key.
+   */
+  private isDuplicateEntryError(error: QueryFailedError): boolean {
+    const driverError = error.driverError as {
+      code?: string;
+      errno?: number;
+    };
+
+    return driverError?.code === 'ER_DUP_ENTRY' || driverError?.errno === 1062;
+  }
+
+  /**
+   * Verifies that an attribute supports predefined selectable values.
+   *
+   * @param attribute - Attribute to validate.
+   * @throws BadRequestException If its type does not support values.
    */
   private assertAttributeSupportsValues(attribute: Attribute): void {
     const supportedTypes: AttributeType[] = [
@@ -523,7 +572,7 @@ export class AttributesService {
 
     if (!supportedTypes.includes(attribute.type)) {
       throw new BadRequestException(
-        'Values can only be added to SELECT, MULTI_SELECT, or COLOR attributes.',
+        'فقط ویژگی‌های SELECT، MULTI_SELECT و COLOR می‌توانند مقدار از پیش تعریف‌شده داشته باشند.',
       );
     }
   }

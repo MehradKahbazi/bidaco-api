@@ -6,6 +6,7 @@ import { BrandsService } from './brands.service';
 
 import { Brand } from './entities/brand.entity';
 import { Product } from '../products/entities/product.entity';
+import { PositiveIdPipe } from '../common/pipes/positive-id.pipe';
 
 /**
  * Registers the Brands feature module.
@@ -24,7 +25,7 @@ import { Product } from '../products/entities/product.entity';
 @Module({
   imports: [TypeOrmModule.forFeature([Brand, Product])],
   controllers: [BrandsController],
-  providers: [BrandsService],
+  providers: [BrandsService, PositiveIdPipe],
   exports: [BrandsService],
 })
 export class BrandsModule {}

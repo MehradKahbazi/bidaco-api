@@ -8,6 +8,7 @@ import { AdminCategoriesService } from './admin-categories.service';
 import { CategoriesController } from './categories.controller';
 import { CategoriesService } from './categories.service';
 import { Category } from './entities/category.entity';
+import { PositiveCategoryIdPipe } from './pipes/positive-category-id.pipe';
 
 /**
  * Configures public and administrator category features.
@@ -20,7 +21,11 @@ import { Category } from './entities/category.entity';
 @Module({
   imports: [TypeOrmModule.forFeature([Category, Product])],
   controllers: [CategoriesController, AdminCategoriesController],
-  providers: [CategoriesService, AdminCategoriesService],
+  providers: [
+    CategoriesService,
+    AdminCategoriesService,
+    PositiveCategoryIdPipe,
+  ],
   exports: [CategoriesService, AdminCategoriesService],
 })
 export class CategoriesModule {}

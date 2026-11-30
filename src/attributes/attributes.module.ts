@@ -10,21 +10,19 @@ import { VariantAttributeValue } from './entities/variant-attribute-value.entity
 
 import { ProductSpecification } from '../products/entities/product-specification.entity';
 
+import { PositiveIdPipe } from '../common/pipes/positive-id.pipe';
+
 /**
  * Registers the Attributes feature module.
  *
- * This module owns the administrative API for attribute definitions and
- * their selectable values.
+ * This module manages attribute definitions and their selectable values.
  *
- * The TypeORM repositories registered here cover:
- * - Attribute: the reusable attribute definition.
- * - AttributeValue: predefined values belonging to an attribute.
- * - VariantAttributeValue: assignments of values to product variants.
- * - ProductSpecification: product-level references to attributes and values.
+ * ProductSpecification is registered as a dependency because the
+ * AttributesService needs to check whether attributes and values are
+ * referenced by product specifications before destructive operations.
  *
- * ProductSpecification is registered here only as a dependency for checking
- * whether an attribute or value is still in use. Product specification
- * creation and update remain responsibilities of the Products module.
+ * Product specification creation and updates remain the responsibility
+ * of the Products module.
  */
 @Module({
   imports: [
@@ -36,7 +34,7 @@ import { ProductSpecification } from '../products/entities/product-specification
     ]),
   ],
   controllers: [AttributesController],
-  providers: [AttributesService],
+  providers: [AttributesService, PositiveIdPipe],
   exports: [AttributesService],
 })
 export class AttributesModule {}

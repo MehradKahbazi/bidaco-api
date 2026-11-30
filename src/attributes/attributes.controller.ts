@@ -4,12 +4,12 @@ import {
   Delete,
   Get,
   Param,
-  ParseIntPipe,
   Patch,
   Post,
 } from '@nestjs/common';
 
 import { Permissions } from '../common/decorators/permissions.decorator';
+import { PositiveIdPipe } from '../common/pipes/positive-id.pipe';
 
 import { AttributesService } from './attributes.service';
 
@@ -61,7 +61,7 @@ export class AttributesController {
    */
   @Get(':id')
   @Permissions('attributes.read')
-  findOne(@Param('id', ParseIntPipe) id: number) {
+  findOne(@Param('id', PositiveIdPipe) id: number) {
     return this.attributesService.findOne(id);
   }
 
@@ -88,7 +88,7 @@ export class AttributesController {
   @Patch(':id')
   @Permissions('attributes.update')
   update(
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', PositiveIdPipe) id: number,
     @Body() dto: UpdateAttributeDto,
   ) {
     return this.attributesService.update(id, dto);
@@ -105,7 +105,7 @@ export class AttributesController {
    */
   @Delete(':id')
   @Permissions('attributes.delete')
-  remove(@Param('id', ParseIntPipe) id: number) {
+  remove(@Param('id', PositiveIdPipe) id: number) {
     return this.attributesService.remove(id);
   }
 
@@ -121,7 +121,7 @@ export class AttributesController {
   @Post(':id/values')
   @Permissions('attributes.create')
   createValue(
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', PositiveIdPipe) id: number,
     @Body() dto: CreateAttributeValueDto,
   ) {
     return this.attributesService.createValue(id, dto);
@@ -141,8 +141,8 @@ export class AttributesController {
   @Patch(':id/values/:valueId')
   @Permissions('attributes.update')
   updateValue(
-    @Param('id', ParseIntPipe) id: number,
-    @Param('valueId', ParseIntPipe) valueId: number,
+    @Param('id', PositiveIdPipe) id: number,
+    @Param('valueId', PositiveIdPipe) valueId: number,
     @Body() dto: UpdateAttributeValueDto,
   ) {
     return this.attributesService.updateValue(id, valueId, dto);
@@ -159,8 +159,8 @@ export class AttributesController {
   @Delete(':id/values/:valueId')
   @Permissions('attributes.delete')
   removeValue(
-    @Param('id', ParseIntPipe) id: number,
-    @Param('valueId', ParseIntPipe) valueId: number,
+    @Param('id', PositiveIdPipe) id: number,
+    @Param('valueId', PositiveIdPipe) valueId: number,
   ) {
     return this.attributesService.removeValue(id, valueId);
   }

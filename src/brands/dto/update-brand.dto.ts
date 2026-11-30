@@ -1,4 +1,11 @@
-import { IsBoolean, IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  ValidateIf,
+} from 'class-validator';
 
 /**
  * Defines the fields that can be modified on an existing brand.
@@ -11,8 +18,11 @@ export class UpdateBrandDto {
   /**
    * New human-readable brand name.
    */
-  @IsOptional()
+  @ValidateIf((_object, value) => value !== undefined)
   @IsString()
+  @Matches(/\S/, {
+    message: 'نام برند نمی‌تواند خالی یا فقط شامل فاصله باشد',
+  })
   @MaxLength(200)
   name?: string;
 
@@ -22,8 +32,11 @@ export class UpdateBrandDto {
    * The service checks that the slug is not already assigned to another
    * brand before saving the change.
    */
-  @IsOptional()
+  @ValidateIf((_object, value) => value !== undefined)
   @IsString()
+  @Matches(/\S/, {
+    message: 'اسلاگ برند نمی‌تواند خالی یا فقط شامل فاصله باشد',
+  })
   @MaxLength(220)
   slug?: string;
 

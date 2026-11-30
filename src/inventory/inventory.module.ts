@@ -4,42 +4,46 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InventoryMovement } from './entities/inventory-movement.entity';
 import { InventoryStock } from './entities/inventory-stock.entity';
 import { Warehouse } from './entities/warehouse.entity';
+
+import { InventoryAdjustmentsController } from './inventory-adjustments.controller';
+import { InventoryAdjustmentsService } from './inventory-adjustments.service';
+
+import { InventoryMovementsController } from './inventory-movements.controller';
+import { InventoryMovementsService } from './inventory-movements.service';
+
+import { InventoryStocksController } from './inventory-stocks.controller';
+import { InventoryStocksService } from './inventory-stocks.service';
+
 import { WarehousesController } from './warehouses.controller';
 import { WarehousesService } from './warehouses.service';
 
 /**
- * Registers the inventory domain's persistence dependencies and
- * administrative warehouse management API.
+ * Registers inventory persistence dependencies and administrative APIs.
  *
- * This module currently provides the warehouse administration endpoints.
- * It also registers the stock and movement entities because warehouse
- * deletion rules require checking whether either entity references
- * the target warehouse.
- *
- * TypeOrmModule.forFeature makes the listed repositories available for
- * dependency injection within this module.
- *
- * WarehousesService is exported so that other modules, such as product
- * administration, can reuse warehouse lookup and management operations
- * without duplicating the same business logic.
- *
- * Registered entities:
- *
- * - Warehouse: Defines warehouse identity and activation status.
- * - InventoryStock: Stores the quantity of each product variant in a warehouse.
- * - InventoryMovement: Stores the history of inventory changes.
- *
- * Registered controller:
- *
- * - WarehousesController: Exposes permission-protected administrative
- *   endpoints for warehouse management.
+ * Provides warehouse management, current stock queries, movement history,
+ * and transactional manual inventory adjustments.
  */
 @Module({
   imports: [
     TypeOrmModule.forFeature([Warehouse, InventoryStock, InventoryMovement]),
   ],
-  controllers: [WarehousesController],
-  providers: [WarehousesService],
-  exports: [WarehousesService],
+  controllers: [
+    WarehousesController,
+    InventoryAdjustmentsController,
+    InventoryMovementsController,
+    InventoryStocksController,
+  ],
+  providers: [
+    WarehousesService,
+    InventoryAdjustmentsService,
+    InventoryMovementsService,
+    InventoryStocksService,
+  ],
+  exports: [
+    WarehousesService,
+    InventoryAdjustmentsService,
+    InventoryMovementsService,
+    InventoryStocksService,
+  ],
 })
 export class InventoryModule {}

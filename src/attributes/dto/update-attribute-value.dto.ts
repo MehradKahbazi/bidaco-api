@@ -1,4 +1,12 @@
-import { IsInt, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import {
+  IsInt,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  Min,
+  ValidateIf,
+} from 'class-validator';
 
 /**
  * Input contract for partially updating an existing attribute value.
@@ -16,8 +24,11 @@ export class UpdateAttributeValueDto {
    * The service checks for duplicate values within the same attribute before
    * saving the change.
    */
-  @IsOptional()
+  @ValidateIf((_object, value) => value !== undefined)
   @IsString()
+  @Matches(/\S/, {
+    message: 'مقدار ویژگی نمی‌تواند خالی یا فقط شامل فاصله باشد',
+  })
   @MaxLength(250)
   value?: string;
 
@@ -28,6 +39,9 @@ export class UpdateAttributeValueDto {
    */
   @IsOptional()
   @IsString()
+  @Matches(/\S/, {
+    message: 'اسلاگ مقدار ویژگی نمی‌تواند فقط شامل فاصله باشد',
+  })
   @MaxLength(270)
   slug?: string | null;
 

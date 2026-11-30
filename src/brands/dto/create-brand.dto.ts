@@ -1,4 +1,10 @@
-import { IsBoolean, IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 
 /**
  * Defines the payload required to register a new product brand.
@@ -16,6 +22,9 @@ export class CreateBrandDto {
    */
   @IsString()
   @MaxLength(200)
+  @Matches(/\S/, {
+    message: 'نام برند نمی‌تواند خالی یا فقط شامل فاصله باشد',
+  })
   name: string;
 
   /**
@@ -29,6 +38,9 @@ export class CreateBrandDto {
    */
   @IsString()
   @MaxLength(220)
+  @Matches(/\S/, {
+    message: 'اسلاگ برند نمی‌تواند خالی یا فقط شامل فاصله باشد',
+  })
   slug: string;
 
   /**

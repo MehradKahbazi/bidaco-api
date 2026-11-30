@@ -4,8 +4,10 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 
 import { AttributeScope } from '../enums/attribute-scope.enum';
@@ -27,8 +29,11 @@ export class UpdateAttributeDto {
    *
    * When omitted, the existing name is preserved.
    */
-  @IsOptional()
+  @ValidateIf((_object, value) => value !== undefined)
   @IsString()
+  @Matches(/\S/, {
+    message: 'نام ویژگی نمی‌تواند خالی یا فقط شامل فاصله باشد',
+  })
   @MaxLength(150)
   name?: string;
 
@@ -37,8 +42,11 @@ export class UpdateAttributeDto {
    *
    * The service checks that the new slug is not used by another attribute.
    */
-  @IsOptional()
+  @ValidateIf((_object, value) => value !== undefined)
   @IsString()
+  @Matches(/\S/, {
+    message: 'اسلاگ ویژگی نمی‌تواند خالی یا فقط شامل فاصله باشد',
+  })
   @MaxLength(170)
   slug?: string;
 

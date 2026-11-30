@@ -4,6 +4,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
 } from 'class-validator';
@@ -34,6 +35,9 @@ export class CreateAttributeDto {
    * - Number of pages
    */
   @IsString()
+  @Matches(/\S/, {
+    message: 'نام ویژگی نمی‌تواند خالی یا فقط شامل فاصله باشد',
+  })
   @MaxLength(150)
   name: string;
 
@@ -47,6 +51,9 @@ export class CreateAttributeDto {
    * Example: paper-weight
    */
   @IsString()
+  @Matches(/\S/, {
+    message: 'اسلاگ ویژگی نمی‌تواند خالی یا فقط شامل فاصله باشد',
+  })
   @MaxLength(170)
   slug: string;
 

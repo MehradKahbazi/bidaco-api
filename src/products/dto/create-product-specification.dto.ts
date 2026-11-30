@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayUnique,
   IsArray,
@@ -6,8 +6,10 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 
 /**
@@ -20,7 +22,7 @@ import {
  * - A textual value (TEXT or BOOLEAN).
  * - A numeric value (NUMBER).
  *
- * The application is responsible for validating the compatibility
+ * The application service is responsible for validating compatibility
  * between the attribute type and the supplied value.
  *
  * @class CreateProductSpecificationDto
@@ -40,6 +42,7 @@ export class CreateProductSpecificationDto {
    * Optional identifier of a single predefined attribute value.
    *
    * Used for SELECT and COLOR attribute types.
+   * Explicit null is treated as an omitted value by the service.
    */
   @IsOptional()
   @Type(() => Number)
@@ -65,10 +68,15 @@ export class CreateProductSpecificationDto {
   /**
    * Optional textual specification value.
    *
-   * Maximum length matches the corresponding database column.
+   * Used for TEXT and BOOLEAN attribute types.
+   * Empty and whitespace-only strings are rejected.
+   * Explicit null is treated as an omitted value.
    */
-  @IsOptional()
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
   @IsString()
+  @Matches(/\S/, {
+    message: 'Specification value must not be empty.',
+  })
   @MaxLength(500)
   value?: string | null;
 
@@ -76,9 +84,26 @@ export class CreateProductSpecificationDto {
    * Optional numeric specification value.
    *
    * The database supports up to six fractional digits.
+   * Explicit null remains null instead of being converted to zero.
    */
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 6 })
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
+  @Transform(({ value }) => {
+    if (value === null) {
+      return null;
+    }
+
+    if (typeof value === 'string' && value.trim() === '') {
+      return Number.NaN;
+    }
+
+    return Number(value);
+  })
+  @IsNumber(
+    { maxDecimalPlaces: 6 },
+    {
+      message:
+        'Numeric specification value must be a valid number with at most six decimal places.',
+    },
+  )
   numericValue?: number | null;
 }

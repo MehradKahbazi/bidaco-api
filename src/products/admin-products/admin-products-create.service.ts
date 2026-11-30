@@ -83,6 +83,11 @@ export class AdminProductsCreateService {
         throw new NotFoundException('Primary category was not found.');
       }
 
+      /**
+       * Finds the requested brand and ensures it is active.
+       *
+       * Inactive brands cannot be assigned to newly created products.
+       */
       const brand = dto.brandId
         ? await manager.getRepository(Brand).findOne({
             where: { id: dto.brandId },
@@ -90,7 +95,13 @@ export class AdminProductsCreateService {
         : null;
 
       if (dto.brandId && !brand) {
-        throw new NotFoundException('Brand was not found.');
+        throw new NotFoundException('برند موردنظر پیدا نشد');
+      }
+
+      if (brand && !brand.active) {
+        throw new BadRequestException(
+          'امکان اختصاص برند غیرفعال به محصول وجود ندارد',
+        );
       }
 
       const slug = await this.createUniqueSlug(manager, dto.slug || dto.name);
@@ -325,7 +336,9 @@ export class AdminProductsCreateService {
   /**
    * Connects existing attribute values to a newly created variant.
    *
-   * Only values belonging to VARIANT-scoped attributes are accepted.
+   * Only active VARIANT-scoped attributes with selectable types are accepted.
+   * A SELECT or COLOR attribute can have only one selected value per variant.
+   * MULTI_SELECT attributes can have multiple selected values.
    *
    * @param manager Transaction-scoped entity manager.
    * @param variant Persisted variant.
@@ -341,6 +354,13 @@ export class AdminProductsCreateService {
     }
 
     const ids = attributes.map((item) => item.attributeValueId);
+
+    if (new Set(ids).size !== ids.length) {
+      throw new BadRequestException(
+        'Duplicate variant attribute value IDs are not allowed.',
+      );
+    }
+
     const values = await manager.getRepository(AttributeValue).find({
       where: ids.map((id) => ({ id })),
       relations: {
@@ -354,14 +374,61 @@ export class AdminProductsCreateService {
       );
     }
 
-    const invalidValue = values.find(
-      (value) => value.attribute.scope !== AttributeScope.VARIANT,
-    );
+    const valueById = new Map(values.map((value) => [value.id, value]));
 
-    if (invalidValue) {
-      throw new BadRequestException(
-        `Attribute "${invalidValue.attribute.name}" is not a variant attribute.`,
+    const attributeValueCounts = new Map<number, number>();
+
+    for (const id of ids) {
+      const attributeValue = valueById.get(id);
+
+      if (!attributeValue) {
+        throw new NotFoundException(`Attribute value "${id}" was not found.`);
+      }
+
+      const attribute = attributeValue.attribute;
+
+      if (!attribute.active) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" is inactive.`,
+        );
+      }
+
+      if (attribute.scope !== AttributeScope.VARIANT) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" is not a variant attribute.`,
+        );
+      }
+
+      if (
+        attribute.type !== AttributeType.SELECT &&
+        attribute.type !== AttributeType.COLOR &&
+        attribute.type !== AttributeType.MULTI_SELECT
+      ) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" does not support predefined variant values.`,
+        );
+      }
+
+      attributeValueCounts.set(
+        attribute.id,
+        (attributeValueCounts.get(attribute.id) ?? 0) + 1,
       );
+    }
+
+    for (const [attributeId, count] of attributeValueCounts) {
+      const attribute = values.find(
+        (value) => value.attribute.id === attributeId,
+      )?.attribute;
+
+      if (
+        attribute &&
+        attribute.type !== AttributeType.MULTI_SELECT &&
+        count > 1
+      ) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" accepts only one selected value.`,
+        );
+      }
     }
 
     const repository = manager.getRepository(VariantAttributeValue);
@@ -379,11 +446,8 @@ export class AdminProductsCreateService {
   /**
    * Creates initial stock rows and corresponding inventory movements.
    *
-   * Stock quantities are initialized only during product creation. Later
-   * stock changes must be represented by inventory movement operations.
-   *
-   * A zero quantity creates a stock row but does not create a movement,
-   * because InventoryMovement requires a strictly positive quantity.
+   * Warehouse rows are locked before stock creation. This prevents a warehouse
+   * from being deactivated or deleted while initial inventory is being assigned.
    *
    * @param manager Transaction-scoped entity manager.
    * @param variant Persisted product variant.
@@ -400,10 +464,22 @@ export class AdminProductsCreateService {
       return;
     }
 
-    const warehouseIds = stocks.map((item) => item.warehouseId);
-    const warehouses = await manager.getRepository(Warehouse).find({
-      where: warehouseIds.map((id) => ({ id, active: true })),
-    });
+    const warehouseIds = [
+      ...new Set(stocks.map((item) => item.warehouseId)),
+    ].sort((a, b) => a - b);
+
+    if (warehouseIds.length !== stocks.length) {
+      throw new BadRequestException('Duplicate warehouse IDs are not allowed.');
+    }
+
+    const warehouses = await manager
+      .getRepository(Warehouse)
+      .createQueryBuilder('warehouse')
+      .where('warehouse.id IN (:...warehouseIds)', { warehouseIds })
+      .andWhere('warehouse.active = :active', { active: true })
+      .orderBy('warehouse.id', 'ASC')
+      .setLock('pessimistic_write')
+      .getMany();
 
     if (warehouses.length !== warehouseIds.length) {
       throw new BadRequestException(
@@ -525,8 +601,16 @@ export class AdminProductsCreateService {
   /**
    * Creates product-level specifications.
    *
-   * Only PRODUCT-scoped attributes are accepted.
-   * Supports both single-value and multi-value attribute selections.
+   * Only active PRODUCT-scoped attributes are accepted.
+   *
+   * Each attribute type has its own value representation:
+   * - TEXT: textual value.
+   * - NUMBER: numeric value.
+   * - BOOLEAN: textual "true" or "false".
+   * - SELECT / COLOR: one predefined attribute value.
+   * - MULTI_SELECT: multiple predefined attribute values.
+   *
+   * All attributes and values are validated before persistence.
    *
    * @param manager Transaction-scoped entity manager.
    * @param product Persisted product.
@@ -544,11 +628,18 @@ export class AdminProductsCreateService {
     }
 
     const attributeIds = items.map((item) => item.attributeId);
+
+    if (new Set(attributeIds).size !== attributeIds.length) {
+      throw new BadRequestException(
+        'Duplicate product specification attribute IDs are not allowed.',
+      );
+    }
+
     const attributes = await manager.getRepository(Attribute).find({
       where: attributeIds.map((id) => ({ id })),
     });
 
-    if (attributes.length !== new Set(attributeIds).size) {
+    if (attributes.length !== attributeIds.length) {
       throw new NotFoundException(
         'One or more specification attributes could not be found.',
       );
@@ -558,10 +649,6 @@ export class AdminProductsCreateService {
       attributes.map((attribute) => [attribute.id, attribute]),
     );
 
-    /**
-     * Collects all single and multiple selected value IDs.
-     * A Set avoids duplicate database lookups.
-     */
     const valueIds = [
       ...new Set(
         items.flatMap((item) => [
@@ -587,6 +674,7 @@ export class AdminProductsCreateService {
     }
 
     const valueById = new Map(values.map((value) => [value.id, value]));
+
     const repository = manager.getRepository(ProductSpecification);
 
     const records = items.map((item) => {
@@ -594,6 +682,12 @@ export class AdminProductsCreateService {
 
       if (!attribute) {
         throw new NotFoundException('Attribute was not found.');
+      }
+
+      if (!attribute.active) {
+        throw new BadRequestException(
+          `Attribute "${attribute.name}" is inactive.`,
+        );
       }
 
       if (attribute.scope !== AttributeScope.PRODUCT) {
@@ -604,63 +698,163 @@ export class AdminProductsCreateService {
 
       const selectedValueIds = item.attributeValueIds ?? [];
 
-      if (
-        attribute.type === AttributeType.MULTI_SELECT &&
-        item.attributeValueId != null
-      ) {
-        throw new BadRequestException(
-          `Attribute "${attribute.name}" requires multiple values through attributeValueIds.`,
-        );
-      }
+      const hasSingleValue = item.attributeValueId != null;
+      const hasMultipleValues = selectedValueIds.length > 0;
+      const hasTextValue = item.value != null;
+      const hasNumericValue = item.numericValue != null;
 
-      if (
-        attribute.type !== AttributeType.MULTI_SELECT &&
-        selectedValueIds.length > 0
-      ) {
-        throw new BadRequestException(
-          `Attribute "${attribute.name}" does not support multiple values.`,
-        );
-      }
-
-      const attributeValue =
-        item.attributeValueId != null
-          ? (valueById.get(item.attributeValueId) ?? null)
-          : null;
-
-      if (attributeValue && attributeValue.attribute.id !== attribute.id) {
-        throw new BadRequestException(
-          `The selected value does not belong to attribute "${attribute.name}".`,
-        );
-      }
-
-      const attributeValues = selectedValueIds.map((valueId) => {
-        const selectedValue = valueById.get(valueId);
-
-        if (!selectedValue) {
-          throw new NotFoundException(
-            `Attribute value "${valueId}" was not found.`,
-          );
-        }
-
-        if (selectedValue.attribute.id !== attribute.id) {
+      const rejectUnexpectedValues = (
+        allow: Array<'single' | 'multiple' | 'text' | 'numeric'>,
+      ) => {
+        if (hasSingleValue && !allow.includes('single')) {
           throw new BadRequestException(
-            `A selected value does not belong to attribute "${attribute.name}".`,
+            `Attribute "${attribute.name}" does not accept a single predefined value.`,
           );
         }
 
-        return selectedValue;
-      });
+        if (hasMultipleValues && !allow.includes('multiple')) {
+          throw new BadRequestException(
+            `Attribute "${attribute.name}" does not accept multiple predefined values.`,
+          );
+        }
+
+        if (hasTextValue && !allow.includes('text')) {
+          throw new BadRequestException(
+            `Attribute "${attribute.name}" does not accept a textual value.`,
+          );
+        }
+
+        if (hasNumericValue && !allow.includes('numeric')) {
+          throw new BadRequestException(
+            `Attribute "${attribute.name}" does not accept a numeric value.`,
+          );
+        }
+      };
+
+      let attributeValue: AttributeValue | null = null;
+      let attributeValues: AttributeValue[] = [];
+      let normalizedTextValue: string | null = null;
+      let normalizedNumericValue: string | null = null;
+
+      switch (attribute.type) {
+        case AttributeType.TEXT: {
+          rejectUnexpectedValues(['text']);
+
+          if (!hasTextValue || !item.value?.trim()) {
+            throw new BadRequestException(
+              `Attribute "${attribute.name}" requires a textual value.`,
+            );
+          }
+
+          normalizedTextValue = item.value.trim();
+          break;
+        }
+
+        case AttributeType.NUMBER: {
+          rejectUnexpectedValues(['numeric']);
+
+          if (!hasNumericValue) {
+            throw new BadRequestException(
+              `Attribute "${attribute.name}" requires a numeric value.`,
+            );
+          }
+
+          normalizedNumericValue = String(item.numericValue);
+          break;
+        }
+
+        case AttributeType.BOOLEAN: {
+          rejectUnexpectedValues(['text']);
+
+          const booleanValue = item.value?.trim().toLowerCase();
+
+          if (booleanValue !== 'true' && booleanValue !== 'false') {
+            throw new BadRequestException(
+              `Attribute "${attribute.name}" requires "true" or "false".`,
+            );
+          }
+
+          normalizedTextValue = booleanValue;
+          break;
+        }
+
+        case AttributeType.SELECT:
+        case AttributeType.COLOR: {
+          rejectUnexpectedValues(['single']);
+
+          if (!hasSingleValue) {
+            throw new BadRequestException(
+              `Attribute "${attribute.name}" requires one predefined value.`,
+            );
+          }
+
+          attributeValue = valueById.get(item.attributeValueId!) ?? null;
+
+          if (!attributeValue) {
+            throw new NotFoundException(
+              `Attribute value "${item.attributeValueId}" was not found.`,
+            );
+          }
+
+          if (attributeValue.attribute.id !== attribute.id) {
+            throw new BadRequestException(
+              `The selected value does not belong to attribute "${attribute.name}".`,
+            );
+          }
+
+          break;
+        }
+
+        case AttributeType.MULTI_SELECT: {
+          rejectUnexpectedValues(['multiple']);
+
+          if (!hasMultipleValues) {
+            throw new BadRequestException(
+              `Attribute "${attribute.name}" requires at least one selected value.`,
+            );
+          }
+
+          if (new Set(selectedValueIds).size !== selectedValueIds.length) {
+            throw new BadRequestException(
+              `Duplicate selected values are not allowed for attribute "${attribute.name}".`,
+            );
+          }
+
+          attributeValues = selectedValueIds.map((valueId) => {
+            const selectedValue = valueById.get(valueId);
+
+            if (!selectedValue) {
+              throw new NotFoundException(
+                `Attribute value "${valueId}" was not found.`,
+              );
+            }
+
+            if (selectedValue.attribute.id !== attribute.id) {
+              throw new BadRequestException(
+                `A selected value does not belong to attribute "${attribute.name}".`,
+              );
+            }
+
+            return selectedValue;
+          });
+
+          break;
+        }
+
+        default: {
+          throw new BadRequestException(
+            `Attribute "${attribute.name}" has an unsupported type.`,
+          );
+        }
+      }
 
       return repository.create({
         product,
         attribute,
         attributeValue,
         attributeValues,
-        value: item.value ?? null,
-        numericValue:
-          item.numericValue === undefined || item.numericValue === null
-            ? null
-            : String(item.numericValue),
+        value: normalizedTextValue,
+        numericValue: normalizedNumericValue,
       });
     });
 

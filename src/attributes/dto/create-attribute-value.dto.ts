@@ -1,4 +1,11 @@
-import { IsInt, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import {
+  IsInt,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 /**
  * Input contract for creating a selectable value under an attribute.
@@ -22,6 +29,9 @@ export class CreateAttributeValueDto {
    * be duplicated within one attribute.
    */
   @IsString()
+  @Matches(/\S/, {
+    message: 'مقدار ویژگی نمی‌تواند خالی یا فقط شامل فاصله باشد',
+  })
   @MaxLength(250)
   value: string;
 
@@ -33,6 +43,9 @@ export class CreateAttributeValueDto {
    */
   @IsOptional()
   @IsString()
+  @Matches(/\S/, {
+    message: 'اسلاگ مقدار ویژگی نمی‌تواند فقط شامل فاصله باشد',
+  })
   @MaxLength(270)
   slug?: string | null;
 

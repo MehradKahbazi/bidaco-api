@@ -1,0 +1,145 @@
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+
+import { TransactionService } from '../common/database/transaction.service';
+import { ProductVariant } from '../products/entities/product-variant.entity';
+import { CreateInventoryAdjustmentDto } from './dto/create-inventory-adjustment.dto';
+import { InventoryMovement } from './entities/inventory-movement.entity';
+import { InventoryStock } from './entities/inventory-stock.entity';
+import { Warehouse } from './entities/warehouse.entity';
+import { InventoryMovementType } from './enums/inventory-movement-type.enum';
+
+/**
+ * Handles manual inventory adjustments.
+ *
+ * Stock changes and their corresponding movement records are persisted
+ * atomically in one database transaction.
+ */
+@Injectable()
+export class InventoryAdjustmentsService {
+  constructor(private readonly transactionService: TransactionService) {}
+
+  /**
+   * Applies a signed quantity adjustment to one variant in one warehouse.
+   *
+   * The variant and warehouse are locked before the stock row is read.
+   * Existing stock cannot be reduced below its reserved quantity.
+   *
+   * @param dto Validated adjustment request.
+   * @returns Updated stock balance and its movement record.
+   */
+  async create(dto: CreateInventoryAdjustmentDto) {
+    return this.transactionService.run(async (manager) => {
+      const variantRepository = manager.getRepository(ProductVariant);
+      const warehouseRepository = manager.getRepository(Warehouse);
+      const stockRepository = manager.getRepository(InventoryStock);
+      const movementRepository = manager.getRepository(InventoryMovement);
+
+      // Lock the variant first to coordinate with product update operations.
+      const variant = await variantRepository
+        .createQueryBuilder('variant')
+        .where('variant.id = :variantId', {
+          variantId: dto.variantId,
+        })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!variant) {
+        throw new NotFoundException('Product variant not found.');
+      }
+
+      // Only active warehouses accept new inventory adjustments.
+      const warehouse = await warehouseRepository
+        .createQueryBuilder('warehouse')
+        .where('warehouse.id = :warehouseId', {
+          warehouseId: dto.warehouseId,
+        })
+        .andWhere('warehouse.active = :active', { active: true })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!warehouse) {
+        throw new NotFoundException('Warehouse does not exist or is inactive.');
+      }
+
+      // Lock the current stock row before calculating the resulting balance.
+      let stock = await stockRepository
+        .createQueryBuilder('stock')
+        .innerJoin('stock.variant', 'variant')
+        .innerJoin('stock.warehouse', 'warehouse')
+        .where('variant.id = :variantId', {
+          variantId: variant.id,
+        })
+        .andWhere('warehouse.id = :warehouseId', {
+          warehouseId: warehouse.id,
+        })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!stock) {
+        if (dto.quantityDelta < 0) {
+          throw new BadRequestException(
+            'Stock cannot be decreased because no stock record exists.',
+          );
+        }
+
+        stock = stockRepository.create({
+          variant,
+          warehouse,
+          quantity: 0,
+          reservedQuantity: 0,
+        });
+      }
+
+      const beforeQuantity = stock.quantity;
+      const afterQuantity = beforeQuantity + dto.quantityDelta;
+
+      if (afterQuantity < 0) {
+        throw new BadRequestException(
+          'The adjustment cannot make stock quantity negative.',
+        );
+      }
+
+      if (afterQuantity < stock.reservedQuantity) {
+        throw new BadRequestException(
+          'The adjustment cannot reduce stock below its reserved quantity.',
+        );
+      }
+
+      stock.quantity = afterQuantity;
+
+      const savedStock = await stockRepository.save(stock);
+
+      const movement = movementRepository.create({
+        variantId: variant.id,
+        variant,
+        warehouseId: warehouse.id,
+        warehouse,
+        type: InventoryMovementType.ADJUSTMENT,
+        quantity: Math.abs(dto.quantityDelta),
+        beforeQuantity,
+        afterQuantity,
+        referenceType: 'ADMIN_ADJUSTMENT',
+        referenceId: null,
+        reason: dto.reason,
+      });
+
+      const savedMovement = await movementRepository.save(movement);
+
+      return {
+        stock: {
+          id: savedStock.id,
+          variantId: variant.id,
+          warehouseId: warehouse.id,
+          quantity: savedStock.quantity,
+          reservedQuantity: savedStock.reservedQuantity,
+          availableQuantity: savedStock.quantity - savedStock.reservedQuantity,
+        },
+        movement: savedMovement,
+      };
+    });
+  }
+}

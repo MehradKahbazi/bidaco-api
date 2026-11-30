@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 
 import { Permissions } from '../common/decorators/permissions.decorator';
+import { PositiveIdPipe } from '../common/pipes/positive-id.pipe';
 
 import { BrandsService } from './brands.service';
 import { CreateBrandDto } from './dto/create-brand.dto';
@@ -26,12 +27,12 @@ import { UpdateBrandDto } from './dto/update-brand.dto';
  */
 @Controller('admin/brands')
 export class BrandsController {
-  constructor(
-    /**
-     * Service containing brand validation and persistence logic.
-     */
-    private readonly brandsService: BrandsService,
-  ) {}
+  /**
+   * Creates the brands controller.
+   *
+   * @param brandsService - Service containing brand validation and persistence logic.
+   */
+  constructor(private readonly brandsService: BrandsService) {}
 
   /**
    * Lists all brands, including inactive brands.
@@ -58,7 +59,7 @@ export class BrandsController {
    */
   @Get(':id')
   @Permissions('brands.read')
-  findOne(@Param('id', ParseIntPipe) id: number) {
+  findOne(@Param('id', ParseIntPipe, PositiveIdPipe) id: number) {
     return this.brandsService.findOne(id);
   }
 
@@ -84,7 +85,10 @@ export class BrandsController {
    */
   @Patch(':id')
   @Permissions('brands.update')
-  update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateBrandDto) {
+  update(
+    @Param('id', ParseIntPipe, PositiveIdPipe) id: number,
+    @Body() dto: UpdateBrandDto,
+  ) {
     return this.brandsService.update(id, dto);
   }
 
@@ -99,7 +103,7 @@ export class BrandsController {
    */
   @Delete(':id')
   @Permissions('brands.delete')
-  remove(@Param('id', ParseIntPipe) id: number) {
+  remove(@Param('id', ParseIntPipe, PositiveIdPipe) id: number) {
     return this.brandsService.remove(id);
   }
 }

@@ -1,11 +1,13 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsInt,
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
   ValidateNested,
@@ -27,9 +29,13 @@ export class CreateProductVariantDto {
   /**
    * Unique stock keeping unit assigned to the variant.
    *
-   * The value must be unique across all product variants.
+   * Must contain at least one non-whitespace character.
+   * The service is responsible for checking database uniqueness.
    */
   @IsString()
+  @Matches(/\S/, {
+    message: 'SKU must not be empty.',
+  })
   @MaxLength(100)
   sku: string;
 
@@ -44,8 +50,7 @@ export class CreateProductVariantDto {
   /**
    * Selling price of the variant.
    *
-   * Must be a non-negative whole number because the corresponding
-   * database column uses decimal scale zero.
+   * Must be a non-negative whole number.
    */
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 0 })
@@ -54,8 +59,6 @@ export class CreateProductVariantDto {
 
   /**
    * Optional comparison price, such as the original price before discount.
-   *
-   * When provided, it must be a non-negative whole number.
    */
   @IsOptional()
   @Type(() => Number)
@@ -74,9 +77,6 @@ export class CreateProductVariantDto {
 
   /**
    * Indicates whether this variant should be the product's default variant.
-   *
-   * If no variant is explicitly marked as default, the application
-   * will select the first created variant.
    */
   @IsOptional()
   @IsBoolean()
@@ -110,15 +110,20 @@ export class CreateProductVariantDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(0)
   sortOrder?: number | null;
 
   /**
    * Attribute values assigned to this variant.
    *
    * Each item references an existing AttributeValue record.
+   * Duplicate attributeValueId values are rejected.
    */
   @IsOptional()
   @IsArray()
+  @ArrayUnique((item: CreateVariantAttributeDto) => item.attributeValueId, {
+    message: 'Duplicate variant attribute values are not allowed.',
+  })
   @ValidateNested({ each: true })
   @Type(() => CreateVariantAttributeDto)
   attributes?: CreateVariantAttributeDto[];
@@ -126,11 +131,14 @@ export class CreateProductVariantDto {
   /**
    * Initial stock allocations for this variant.
    *
-   * Each allocation identifies an active warehouse and the initial
-   * quantity to register there.
+   * Each warehouse can appear only once.
+   * The service verifies that every warehouse exists and is active.
    */
   @IsOptional()
   @IsArray()
+  @ArrayUnique((item: CreateVariantStockDto) => item.warehouseId, {
+    message: 'A warehouse can only be specified once per variant.',
+  })
   @ValidateNested({ each: true })
   @Type(() => CreateVariantStockDto)
   stocks?: CreateVariantStockDto[];

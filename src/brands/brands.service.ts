@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 
 import { Brand } from './entities/brand.entity';
 import { Product } from '../products/entities/product.entity';
@@ -76,7 +76,7 @@ export class BrandsService {
     });
 
     if (!brand) {
-      throw new NotFoundException(`Brand ${id} was not found.`);
+      throw new NotFoundException(`برند با شناسه ${id} پیدا نشد`);
     }
 
     return brand;
@@ -107,7 +107,11 @@ export class BrandsService {
       active: dto.active ?? true,
     });
 
-    return this.brandsRepository.save(brand);
+    try {
+      return await this.brandsRepository.save(brand);
+    } catch (error) {
+      this.handleBrandSlugConflict(error);
+    }
   }
 
   /**
@@ -153,7 +157,11 @@ export class BrandsService {
       brand.active = dto.active;
     }
 
-    return this.brandsRepository.save(brand);
+    try {
+      return await this.brandsRepository.save(brand);
+    } catch (error) {
+      this.handleBrandSlugConflict(error);
+    }
   }
 
   /**
@@ -173,15 +181,22 @@ export class BrandsService {
   async remove(id: number): Promise<{ id: number; deleted: true }> {
     const brand = await this.findOne(id);
 
+    /**
+     * Counts all products referencing this brand, including soft-deleted ones.
+     *
+     * This prevents deleting a brand while historical product records
+     * still retain a reference to it.
+     */
     const productCount = await this.productsRepository.count({
       where: {
         brand: { id },
       },
+      withDeleted: true,
     });
 
     if (productCount > 0) {
       throw new ConflictException(
-        'This brand cannot be deleted while products are assigned to it.',
+        'این برند به یک یا چند محصول متصل است؛ ابتدا باید برند محصولات را تغییر دهید',
       );
     }
 
@@ -196,12 +211,14 @@ export class BrandsService {
   /**
    * Checks whether a slug is already assigned to another brand.
    *
-   * When updating a brand, its own ID is excluded from the uniqueness check
-   * so retaining the current slug remains valid.
+   * Soft-deleted brands are included because the database unique index
+   * continues to reserve their slugs.
+   *
+   * When updating a brand, its own ID is excluded from the uniqueness check.
    *
    * @param slug - Normalized slug to validate.
    * @param exceptId - Optional brand ID excluded from the check.
-   * @throws ConflictException If another brand already owns the slug.
+   * @throws ConflictException If another existing or deleted brand owns the slug.
    */
   private async assertUniqueSlug(
     slug: string,
@@ -209,10 +226,37 @@ export class BrandsService {
   ): Promise<void> {
     const existing = await this.brandsRepository.findOne({
       where: { slug },
+      withDeleted: true,
     });
 
     if (existing && existing.id !== exceptId) {
-      throw new ConflictException('A brand with this slug already exists.');
+      throw new ConflictException(
+        'این اسلاگ قبلاً برای برند دیگری ثبت شده است',
+      );
     }
+  }
+
+  /**
+   * Converts a database duplicate-entry error into a brand slug conflict.
+   *
+   * @param error - Error thrown by the database.
+   * @throws ConflictException when a duplicate entry is detected.
+   * @throws Error when the error is unrelated to duplicate entries.
+   */
+  private handleBrandSlugConflict(error: unknown): never {
+    if (error instanceof QueryFailedError) {
+      const driverError = error.driverError as {
+        code?: string;
+        errno?: number;
+      };
+
+      if (driverError.code === 'ER_DUP_ENTRY' || driverError.errno === 1062) {
+        throw new ConflictException(
+          'این اسلاگ قبلاً برای برند دیگری ثبت شده است',
+        );
+      }
+    }
+
+    throw error;
   }
 }

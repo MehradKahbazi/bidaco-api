@@ -5,7 +5,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, QueryFailedError, Repository } from 'typeorm';
 
 import { TransactionService } from '../common/database/transaction.service';
 import { Product } from '../products/entities/product.entity';
@@ -14,6 +14,7 @@ import { Category } from './entities/category.entity';
 import { CategoryResponseDto } from './dto/category-response.dto';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
+import { CouponCategory } from '../discounts/entities/coupon-category.entity';
 
 /**
  * Handles administrator operations for product categories.
@@ -104,7 +105,13 @@ export class AdminCategoriesService {
         parent,
       });
 
-      const saved = await repository.save(category);
+      let saved: Category;
+
+      try {
+        saved = await repository.save(category);
+      } catch (error) {
+        this.handleCategorySlugConflict(error);
+      }
 
       return this.toResponse(saved);
     });
@@ -163,6 +170,22 @@ export class AdminCategoriesService {
       }
 
       if (dto.active !== undefined) {
+        // Prevent deactivating a category with active children.
+        if (dto.active === false && category.active) {
+          const activeChildrenCount = await repository.count({
+            where: {
+              parent: { id: category.id },
+              active: true,
+            },
+          });
+
+          if (activeChildrenCount > 0) {
+            throw new ConflictException(
+              'ابتدا باید دسته‌بندی‌های فعال زیرمجموعه را غیرفعال کنید',
+            );
+          }
+        }
+
         category.active = dto.active;
       }
 
@@ -184,7 +207,13 @@ export class AdminCategoriesService {
         }
       }
 
-      const saved = await repository.save(category);
+      let saved: Category;
+
+      try {
+        saved = await repository.save(category);
+      } catch (error) {
+        this.handleCategorySlugConflict(error);
+      }
 
       return this.toResponse(saved);
     });
@@ -192,6 +221,9 @@ export class AdminCategoriesService {
 
   /**
    * Soft-deletes a category that has no products or child categories.
+   *
+   * Removes coupon-category relations before soft-deleting the category.
+   * The associated coupons remain untouched.
    *
    * @param id - Category identifier.
    * @returns Confirmation containing the deleted category identifier.
@@ -202,6 +234,7 @@ export class AdminCategoriesService {
     return this.transactionService.run(async (manager) => {
       const repository = manager.getRepository(Category);
 
+      // Find and lock the category.
       const category = await repository.findOne({
         where: { id },
         lock: {
@@ -213,6 +246,7 @@ export class AdminCategoriesService {
         throw new NotFoundException('دسته‌بندی موردنظر پیدا نشد');
       }
 
+      // Prevent deleting categories that have child categories.
       const childCount = await repository.count({
         where: {
           parent: { id },
@@ -225,6 +259,7 @@ export class AdminCategoriesService {
         );
       }
 
+      // Prevent deleting categories associated with products.
       const productCount = await this.countCategoryProducts(manager, id);
 
       if (productCount > 0) {
@@ -233,6 +268,12 @@ export class AdminCategoriesService {
         );
       }
 
+      // Remove coupon-category relations without deleting coupons.
+      await manager.delete(CouponCategory, {
+        categoryId: id,
+      });
+
+      // Soft-delete the category.
       await repository.softDelete(id);
 
       return {
@@ -270,8 +311,9 @@ export class AdminCategoriesService {
    *
    * @param repository - Category repository.
    * @param parentId - Parent category identifier.
-   * @returns Existing parent category.
+   * @returns Existing active parent category.
    * @throws NotFoundException when the parent does not exist.
+   * @throws BadRequestException when the parent is inactive.
    */
   private async findParent(
     repository: Repository<Category>,
@@ -285,39 +327,66 @@ export class AdminCategoriesService {
       throw new NotFoundException('دسته‌بندی والد پیدا نشد');
     }
 
+    if (!parent.active) {
+      throw new BadRequestException(
+        'امکان انتخاب دسته‌بندی غیرفعال به‌عنوان والد وجود ندارد',
+      );
+    }
+
     return parent;
   }
 
   /**
-   * Ensures assigning a parent cannot create a circular category hierarchy.
+   * Ensures that assigning a parent does not create a category cycle.
+   *
+   * Walks through the proposed parent's ancestors and checks whether
+   * the category being updated appears in that chain.
+   *
+   * A visited set also protects against cycles that already exist
+   * in the database.
    *
    * @param repository - Category repository.
    * @param categoryId - Category being updated.
-   * @param parentId - Proposed parent identifier.
-   * @throws BadRequestException when the proposed parent is a descendant.
+   * @param parentId - Proposed parent category identifier.
+   * @throws BadRequestException when the assignment creates or encounters a cycle.
    */
   private async ensureNoCategoryCycle(
     repository: Repository<Category>,
     categoryId: number,
     parentId: number,
   ): Promise<void> {
+    const visited = new Set<number>();
     let currentId: number | null = parentId;
 
     while (currentId !== null) {
-      if (currentId === categoryId) {
+      // Prevent an existing corrupted cycle from causing an infinite loop.
+      if (visited.has(currentId)) {
         throw new BadRequestException(
-          'ساختار والد و فرزند دسته‌بندی معتبر نیست',
+          'ساختار والد و فرزند دسته‌بندی‌ها دارای چرخه است',
         );
       }
 
-      const current = await repository.findOne({
+      visited.add(currentId);
+
+      // A category cannot become its own ancestor.
+      if (currentId === categoryId) {
+        throw new BadRequestException(
+          'یک دسته‌بندی نمی‌تواند زیرمجموعه خودش باشد',
+        );
+      }
+
+      const currentCategory = await repository.findOne({
         where: { id: currentId },
-        relations: {
-          parent: true,
-        },
+        relations: { parent: true },
       });
 
-      currentId = current?.parent?.id ?? null;
+      if (!currentCategory) {
+        throw new NotFoundException(
+          'یکی از دسته‌بندی‌های والد در ساختار درختی پیدا نشد',
+        );
+      }
+
+      currentId = currentCategory.parent?.id ?? null;
     }
   }
 
@@ -452,5 +521,29 @@ export class AdminCategoriesService {
       createdAt: category.createdAt,
       updatedAt: category.updatedAt,
     };
+  }
+
+  /**
+   * Converts a database duplicate-entry error into a category slug conflict.
+   *
+   * @param error - Error thrown by the database.
+   * @throws ConflictException when a duplicate entry is detected.
+   * @throws Error when the error is unrelated to duplicate entries.
+   */
+  private handleCategorySlugConflict(error: unknown): never {
+    if (error instanceof QueryFailedError) {
+      const driverError = error.driverError as {
+        code?: string;
+        errno?: number;
+      };
+
+      if (driverError.code === 'ER_DUP_ENTRY' || driverError.errno === 1062) {
+        throw new ConflictException(
+          'این اسلاگ قبلاً برای دسته‌بندی دیگری ثبت شده است',
+        );
+      }
+    }
+
+    throw error;
   }
 }
