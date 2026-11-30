@@ -11,7 +11,10 @@ import { TransactionService } from '../common/database/transaction.service';
 import { Product } from '../products/entities/product.entity';
 
 import { Category } from './entities/category.entity';
-import { CategoryResponseDto } from './dto/category-response.dto';
+import {
+  AdminCategoryResponseDto,
+  CategoryResponseDto,
+} from './dto/category-response.dto';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CouponCategory } from '../discounts/entities/coupon-category.entity';
@@ -39,9 +42,12 @@ export class AdminCategoriesService {
   /**
    * Retrieves all categories, including inactive categories.
    *
-   * @returns Categories ordered by identifier.
+   * Product counts include both primary category assignments and
+   * many-to-many category assignments without counting a product twice.
+   *
+   * @returns Categories ordered by identifier with product counts.
    */
-  async findAll(): Promise<CategoryResponseDto[]> {
+  async findAll(): Promise<AdminCategoryResponseDto[]> {
     const categories = await this.categoryRepository.find({
       relations: {
         parent: true,
@@ -51,7 +57,14 @@ export class AdminCategoriesService {
       },
     });
 
-    return categories.map((category) => this.toResponse(category));
+    const productCounts = await this.getProductCountsByCategory(
+      categories.map((category) => category.id),
+    );
+
+    return categories.map((category) => ({
+      ...this.toResponse(category),
+      productCount: productCounts.get(category.id) ?? 0,
+    }));
   }
 
   /**
@@ -304,6 +317,73 @@ export class AdminCategoriesService {
       .getCount();
 
     return result;
+  }
+
+  /**
+   * Retrieves distinct product counts for multiple categories.
+   *
+   * Products can be associated with a category through either:
+   * - The primaryCategory many-to-one relation.
+   * - The categories many-to-many relation.
+   *
+   * A product assigned to the same category through both relations
+   * is counted only once.
+   *
+   * Two grouped queries are used to avoid an N+1 query pattern.
+   *
+   * @param categoryIds - Category identifiers to count products for.
+   * @returns A map containing category identifiers and product counts.
+   */
+  private async getProductCountsByCategory(
+    categoryIds: number[],
+  ): Promise<Map<number, number>> {
+    const counts = new Map<number, number>();
+
+    if (categoryIds.length === 0) {
+      return counts;
+    }
+
+    const [primaryRows, additionalRows] = await Promise.all([
+      // Count products assigned through their primary category.
+      this.productRepository
+        .createQueryBuilder('product')
+        .innerJoin('product.primaryCategory', 'category')
+        .select('category.id', 'categoryId')
+        .addSelect('COUNT(DISTINCT product.id)', 'productCount')
+        .where('category.id IN (:...categoryIds)', { categoryIds })
+        .groupBy('category.id')
+        .getRawMany<{
+          categoryId: number;
+          productCount: string;
+        }>(),
+
+      // Count many-to-many assignments that are not already
+      // represented by the same product's primary category.
+      this.productRepository
+        .createQueryBuilder('product')
+        .innerJoin('product.categories', 'category')
+        .leftJoin('product.primaryCategory', 'primaryCategory')
+        .select('category.id', 'categoryId')
+        .addSelect('COUNT(DISTINCT product.id)', 'productCount')
+        .where('category.id IN (:...categoryIds)', { categoryIds })
+        .andWhere(
+          '(primaryCategory.id IS NULL OR primaryCategory.id != category.id)',
+        )
+        .groupBy('category.id')
+        .getRawMany<{
+          categoryId: number;
+          productCount: string;
+        }>(),
+    ]);
+
+    for (const row of [...primaryRows, ...additionalRows]) {
+      const categoryId = Number(row.categoryId);
+      const productCount = Number(row.productCount);
+
+      counts.set(categoryId, (counts.get(categoryId) ?? 0) + productCount);
+    }
+
+    return counts;
   }
 
   /**

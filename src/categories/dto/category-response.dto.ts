@@ -59,3 +59,14 @@ export class CategoryTreeResponseDto extends CategoryResponseDto {
   /** Active direct child categories. */
   children: CategoryTreeResponseDto[];
 }
+
+/**
+ * Represents a category in the administrator listing response.
+ *
+ * Includes the number of distinct products associated with the category,
+ * either as a primary category or through the many-to-many relation.
+ */
+export class AdminCategoryResponseDto extends CategoryResponseDto {
+  /** Number of distinct products associated with this category. */
+  productCount: number;
+}
