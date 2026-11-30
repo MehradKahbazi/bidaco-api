@@ -473,6 +473,9 @@ export class AdminCategoriesService {
   /**
    * Checks whether a slug is already assigned to another category.
    *
+   * Soft-deleted categories are included because the database unique index
+   * continues to reserve their slugs.
+   *
    * @param repository - Category repository.
    * @param slug - Slug to validate.
    * @param excludedId - Optional category identifier excluded during updates.
@@ -485,6 +488,7 @@ export class AdminCategoriesService {
   ): Promise<void> {
     const query = repository
       .createQueryBuilder('category')
+      .withDeleted()
       .where('category.slug = :slug', { slug });
 
     if (excludedId !== undefined) {
