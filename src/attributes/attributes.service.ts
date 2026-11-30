@@ -152,8 +152,8 @@ export class AttributesService {
   /**
    * Applies a partial update to an existing attribute.
    *
-   * Scope and type changes are rejected when existing catalog data depends
-   * on the current configuration.
+   * Scope and type changes are rejected when active or historical
+   * catalog data depends on the current configuration.
    *
    * @param id - Attribute primary key.
    * @param dto - Fields to update.
@@ -184,11 +184,13 @@ export class AttributesService {
               attribute: { id },
             },
           },
+          withDeleted: true,
         }),
         this.specificationsRepository.count({
           where: {
             attribute: { id },
           },
+          withDeleted: true,
         }),
       ]);
 
@@ -215,11 +217,13 @@ export class AttributesService {
               attribute: { id },
             },
           },
+          withDeleted: true,
         }),
         this.specificationsRepository.count({
           where: {
             attribute: { id },
           },
+          withDeleted: true,
         }),
       ]);
 
