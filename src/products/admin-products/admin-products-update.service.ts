@@ -30,6 +30,7 @@ import { UpdateProductDto } from '../dto/update-product.dto';
 import { UpdateProductVariantDto } from '../dto/update-product-variant.dto';
 import { UpdateVariantStockDto } from '../dto/update-variant-stock.dto';
 import { AttributeType } from '../../attributes/enums/attribute-type.enum';
+import { ProductStatus } from '../enums/product-status.enum';
 
 /**
  * Updates products and their associated administrative records.
@@ -64,21 +65,15 @@ export class AdminProductsUpdateService {
   /**
    * Updates a product and any related sections supplied in the payload.
    *
-   * The product row is locked for the duration of the transaction to prevent
-   * concurrent administrative updates from overwriting one another.
-   *
-   * When the resulting slug differs from the persisted slug, a permanent
-   * redirect is created from `/products/{previousSlug}` to
-   * `/products/{currentSlug}`. Redirect persistence is part of this same
-   * transaction, so a failure to create the redirect also rolls back the
-   * product update.
+   * All changes are executed in a single transaction.
    *
    * @param id Product identifier.
    * @param dto Partial product update data.
    * @returns Updated product with its administrative relations.
    * @throws NotFoundException When the product does not exist or cannot be
    * retrieved after the update.
-   * @throws BadRequestException When supplied relation data is invalid.
+   * @throws BadRequestException When supplied relation data is invalid or
+   * an active product has no active variants.
    */
   async update(id: number, dto: UpdateProductDto): Promise<Product> {
     return this.transactionService.run(async (manager) => {
@@ -95,10 +90,6 @@ export class AdminProductsUpdateService {
 
       /**
        * Preserve the persisted slug before applying PATCH fields.
-       *
-       * Comparing this value with the final slug allows the service to avoid
-       * creating redirects when the slug remains unchanged, including when
-       * an administrator updates only the product name.
        */
       const previousSlug = product.slug;
 
@@ -187,9 +178,7 @@ export class AdminProductsUpdateService {
       /**
        * Migrate the previous public URL when the slug has changed.
        *
-       * This operation deliberately uses the transaction-scoped manager.
-       * If redirect creation or migration fails, the surrounding transaction
-       * rolls back the product slug update as well.
+       * Redirect creation is part of the same transaction.
        */
       if (previousSlug !== product.slug) {
         await this.createProductSlugRedirect(
@@ -201,6 +190,29 @@ export class AdminProductsUpdateService {
 
       if (dto.variants !== undefined) {
         await this.updateVariants(manager, product, dto.variants);
+      }
+
+      /**
+       * Prevents publishing a product without at least one active variant.
+       *
+       * This check runs after variant updates so it validates the final
+       * variant state within the current transaction.
+       */
+      if (product.status === ProductStatus.ACTIVE) {
+        const activeVariantCount = await manager
+          .getRepository(ProductVariant)
+          .count({
+            where: {
+              productId: product.id,
+              active: true,
+            },
+          });
+
+        if (activeVariantCount === 0) {
+          throw new BadRequestException(
+            'A product must have at least one active variant before it can be published.',
+          );
+        }
       }
 
       if (dto.media !== undefined) {
@@ -397,7 +409,25 @@ export class AdminProductsUpdateService {
     const oldComparePrice = variant.comparePrice;
 
     if (dto.sku !== undefined) {
-      variant.sku = dto.sku.trim();
+      const normalizedSku = dto.sku.trim();
+
+      const existingSku = await manager
+        .getRepository(ProductVariant)
+        .createQueryBuilder('variant')
+        .withDeleted()
+        .where('variant.sku = :sku', { sku: normalizedSku })
+        .andWhere('variant.id != :variantId', {
+          variantId: variant.id,
+        })
+        .getOne();
+
+      if (existingSku) {
+        throw new BadRequestException(
+          `Variant SKU "${normalizedSku}" is already in use.`,
+        );
+      }
+
+      variant.sku = normalizedSku;
     }
 
     if (dto.barcode !== undefined) {
@@ -493,6 +523,7 @@ export class AdminProductsUpdateService {
 
     const existingSku = await repository.findOne({
       where: { sku: dto.sku.trim() },
+      withDeleted: true,
     });
 
     if (existingSku) {
@@ -1201,15 +1232,15 @@ export class AdminProductsUpdateService {
   }
 
   /**
-   * Finds all requested categories and validates that every ID exists.
+   * Finds all requested active categories.
    *
    * Duplicate IDs are rejected before querying the database.
    *
    * @param manager Transaction-scoped entity manager.
    * @param ids Category identifiers.
-   * @returns All requested categories.
+   * @returns All requested active categories.
    * @throws NotFoundException When one or more categories do not exist.
-   * @throws BadRequestException When duplicate IDs are supplied.
+   * @throws BadRequestException When IDs are duplicated or a category is inactive.
    */
   private async getCategories(
     manager: EntityManager,
@@ -1228,6 +1259,14 @@ export class AdminProductsUpdateService {
     if (categories.length !== ids.length) {
       throw new NotFoundException(
         'One or more selected categories could not be found.',
+      );
+    }
+
+    const inactiveCategory = categories.find((category) => !category.active);
+
+    if (inactiveCategory) {
+      throw new BadRequestException(
+        `Category "${inactiveCategory.name}" is inactive and cannot be assigned to a product.`,
       );
     }
 

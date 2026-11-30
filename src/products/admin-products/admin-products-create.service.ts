@@ -169,6 +169,14 @@ export class AdminProductsCreateService {
   /**
    * Validates payload-level rules before creating any records.
    *
+   * Ensures that:
+   * - At least one variant is provided.
+   * - At least one variant is active.
+   * - Only one variant can be the default variant.
+   * - Variant SKUs are unique within the product and database.
+   * - Category, media, specification, attribute and warehouse IDs
+   *   are not duplicated.
+   *
    * @param manager Transaction-scoped entity manager.
    * @param dto Product creation data.
    */
@@ -179,6 +187,19 @@ export class AdminProductsCreateService {
     if (!dto.variants?.length) {
       throw new BadRequestException(
         'A product must have at least one variant.',
+      );
+    }
+
+    /**
+     * Ensures that a newly created product has at least one active variant.
+     */
+    const hasActiveVariant = dto.variants.some(
+      (variant) => variant.active !== false,
+    );
+
+    if (!hasActiveVariant) {
+      throw new BadRequestException(
+        'A product must have at least one active variant.',
       );
     }
 
@@ -200,9 +221,14 @@ export class AdminProductsCreateService {
       );
     }
 
+    /**
+     * Includes soft-deleted variants because their SKUs remain reserved
+     * by the database unique index.
+     */
     const existingSkuCount = await manager
       .getRepository(ProductVariant)
       .createQueryBuilder('variant')
+      .withDeleted()
       .where('variant.sku IN (:...skus)', { skus })
       .getCount();
 
@@ -225,6 +251,7 @@ export class AdminProductsCreateService {
     const specificationAttributeIds = (dto.specifications ?? []).map(
       (item) => item.attributeId,
     );
+
     this.assertUnique(
       specificationAttributeIds,
       'Product specification attribute IDs',
@@ -234,6 +261,7 @@ export class AdminProductsCreateService {
       const attributeValueIds = (variant.attributes ?? []).map(
         (item) => item.attributeValueId,
       );
+
       this.assertUnique(
         attributeValueIds,
         `Attribute values for variant "${variant.sku}"`,
@@ -242,6 +270,7 @@ export class AdminProductsCreateService {
       const warehouseIds = (variant.stocks ?? []).map(
         (item) => item.warehouseId,
       );
+
       this.assertUnique(
         warehouseIds,
         `Warehouse IDs for variant "${variant.sku}"`,
