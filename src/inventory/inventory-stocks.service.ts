@@ -8,8 +8,8 @@ import { InventoryStock } from './entities/inventory-stock.entity';
 /**
  * Provides read-only administrative queries for current inventory balances.
  *
- * This service reads InventoryStock as the source of current stock state.
- * It does not modify stock quantities or create inventory movements.
+ * InventoryStock is the source of current stock state. This service does
+ * not modify stock quantities or create inventory movements.
  */
 @Injectable()
 export class InventoryStocksService {
@@ -19,12 +19,12 @@ export class InventoryStocksService {
   ) {}
 
   /**
-   * Returns a filtered and paginated list of current stock balances.
+   * Returns filtered and paginated stock balances.
    *
-   * The summary is calculated across all records matching the filters,
-   * not only the records displayed on the current page.
+   * The summary includes all records matching the filters, not only
+   * the records displayed on the current page.
    *
-   * @param query Validated filters and pagination parameters.
+   * @param query - Validated filters and pagination parameters.
    * @returns Paginated stock records and aggregate quantity totals.
    */
   async findPage(query: AdminInventoryStocksQueryDto) {
@@ -82,12 +82,9 @@ export class InventoryStocksService {
   }
 
   /**
-   * Creates the base query and applies all optional stock filters.
+   * Creates the base stock query and applies optional filters.
    *
-   * Product and variant relations are joined because their identifiers
-   * and SKU are used for filtering and display.
-   *
-   * @param query Validated stock query parameters.
+   * @param query - Validated stock query parameters.
    * @returns Filtered inventory stock query builder.
    */
   private createFilteredQuery(
@@ -119,11 +116,23 @@ export class InventoryStocksService {
     }
 
     if (query.search) {
-      queryBuilder.andWhere('variant.sku LIKE :search', {
-        search: `%${query.search}%`,
+      const search = `%${this.escapeLike(query.search)}%`;
+
+      queryBuilder.andWhere("variant.sku LIKE :search ESCAPE '\\\\'", {
+        search,
       });
     }
 
     return queryBuilder;
+  }
+
+  /**
+   * Escapes SQL LIKE wildcard characters in user-provided search text.
+   *
+   * @param value - Search term.
+   * @returns Escaped search term.
+   */
+  private escapeLike(value: string): string {
+    return value.replace(/[\\%_]/g, '\\$&');
   }
 }
