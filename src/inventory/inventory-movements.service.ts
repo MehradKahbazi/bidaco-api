@@ -2,15 +2,14 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, SelectQueryBuilder } from 'typeorm';
 
-import { InventoryMovement } from './entities/inventory-movement.entity';
 import { AdminInventoryMovementsQueryDto } from './dto/admin-inventory-movements-query.dto';
+import { InventoryMovement } from './entities/inventory-movement.entity';
 
 /**
  * Provides read-only administrative queries for inventory movement history.
  *
  * This service never changes inventory quantities or creates movement
- * records. All inventory mutations belong to their respective business
- * operations.
+ * records. Inventory mutations belong to their respective business operations.
  */
 @Injectable()
 export class InventoryMovementsService {
@@ -20,20 +19,10 @@ export class InventoryMovementsService {
   ) {}
 
   /**
-   * Returns a paginated list of inventory movements.
+   * Returns a filtered and paginated list of inventory movements.
    *
-   * Supported filters:
-   * - Warehouse identifier.
-   * - Product identifier.
-   * - Product variant identifier.
-   * - Movement type.
-   * - Creation date range.
-   * - Product variant SKU search.
-   *
-   * Results are ordered by creation time, newest first.
-   *
-   * @param query Validated pagination and filter parameters.
-   * @returns Movement records with warehouse, variant, and product details.
+   * @param query - Validated pagination and filter parameters.
+   * @returns Movement records with warehouse, variant and product details.
    */
   async findPage(query: AdminInventoryMovementsQueryDto) {
     const page = query.page ?? 1;
@@ -66,13 +55,15 @@ export class InventoryMovementsService {
   }
 
   /**
-   * Applies the optional filters to the movement query.
+   * Applies optional filters to the movement query.
    *
    * Date-only dateTo values are converted to an exclusive next-day
    * boundary so the complete requested day is included.
    *
-   * @param queryBuilder Inventory movement query builder.
-   * @param query Validated query parameters.
+   * Search checks both the product name and variant SKU.
+   *
+   * @param queryBuilder - Inventory movement query builder.
+   * @param query - Validated query parameters.
    */
   private applyFilters(
     queryBuilder: SelectQueryBuilder<InventoryMovement>,
@@ -145,20 +136,19 @@ export class InventoryMovementsService {
     if (query.search) {
       const search = `%${this.escapeLike(query.search)}%`;
 
-      queryBuilder.andWhere("variant.sku LIKE :search ESCAPE '\\\\'", {
-        search,
-      });
+      queryBuilder.andWhere(
+        "(variant.sku LIKE :search ESCAPE '\\\\' OR product.name LIKE :search ESCAPE '\\\\')",
+        { search },
+      );
     }
   }
 
   /**
    * Parses an ISO date or datetime into a database-compatible Date value.
    *
-   * For date-only end boundaries, the next day at midnight is returned
-   * to support an exclusive upper-bound comparison.
-   *
-   * @param value ISO date or datetime string.
-   * @param nextDay Whether to return the next day's midnight.
+   * @param value - ISO date or datetime string.
+   * @param nextDay - Whether to return the next day's midnight.
+   * @returns Parsed date boundary.
    */
   private parseDateBoundary(value: string, nextDay: boolean): Date {
     const date = new Date(value);
@@ -173,7 +163,7 @@ export class InventoryMovementsService {
   /**
    * Escapes SQL LIKE wildcard characters in user-provided search text.
    *
-   * @param value Search term.
+   * @param value - Search term.
    * @returns Escaped search term.
    */
   private escapeLike(value: string): string {
