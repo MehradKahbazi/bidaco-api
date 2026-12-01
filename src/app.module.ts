@@ -22,6 +22,7 @@ import { UsersModule } from './users/users.module';
 import { CategoriesModule } from './categories/categories.module';
 import { ProductsModule } from './products/products.module';
 import { InventoryModule } from './inventory/inventory.module';
+import { CartModule } from './cart/cart.module';
 import { AttributesModule } from './attributes/attributes.module';
 import { BrandsModule } from './brands/brands.module';
 import { MediaModule } from './media/media.module';
@@ -49,6 +50,7 @@ import { User } from './users/entities';
  * - CategoriesModule: Category administration and public category endpoints.
  * - ProductsModule: Product administration and public product endpoints.
  * - InventoryModule: Warehouse and inventory management.
+ * - CartModule: Customer shopping cart management.
  * - AttributesModule: Attribute definitions and selectable attribute values.
  * - BrandsModule: Brand management and product-brand associations.
  * - MediaModule: Media-library management and uploaded file handling.
@@ -121,11 +123,11 @@ import { User } from './users/entities';
     UsersModule,
 
     /**
-     * Catalog and inventory domain features.
+     * Catalog, inventory, and shopping-cart domain features.
      *
      * These modules provide the core functionality required to manage the
      * product catalog, its classification, product characteristics, brands,
-     * and physical inventory.
+     * physical inventory, and customer shopping carts.
      *
      * CategoriesModule:
      * Manages the hierarchical category structure used to organize products.
@@ -145,6 +147,16 @@ import { User } from './users/entities';
      * Provides the inventory infrastructure required to track stock
      * availability across active warehouses.
      *
+     * CartModule:
+     * Manages authenticated customers' shopping carts and cart items.
+     * Provides endpoints for retrieving carts, adding product variants,
+     * updating item quantities, removing items, and clearing carts.
+     *
+     * Cart quantities are validated against each variant's minimum order
+     * quantity and quantity step. The online purchase limit is exposed
+     * separately so customers can choose between an eligible online
+     * purchase and submitting the entire cart as a bulk order request.
+     *
      * AttributesModule:
      * Manages reusable product and variant attribute definitions and their
      * predefined selectable values.
@@ -161,6 +173,7 @@ import { User } from './users/entities';
     CategoriesModule,
     ProductsModule,
     InventoryModule,
+    CartModule,
     AttributesModule,
     BrandsModule,
 
