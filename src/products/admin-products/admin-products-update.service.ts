@@ -268,9 +268,9 @@ export class AdminProductsUpdateService {
    *
    * An update variant without an ID is treated as a new variant.
    *
-   * The method validates submitted IDs and SKUs before applying changes.
-   * It also ensures that at least one active variant remains and that no
-   * more than one active variant is marked as the default variant.
+   * The method validates submitted IDs, SKUs, and default-variant constraints
+   * before applying changes. It also ensures that at least one active variant
+   * remains and that the default variant is always active.
    *
    * @param manager Transaction-scoped entity manager.
    * @param product Product being updated.
@@ -295,6 +295,10 @@ export class AdminProductsUpdateService {
       existingVariants.map((variant) => [variant.id, variant]),
     );
 
+    /**
+     * Validate that submitted variant IDs are unique and belong to this
+     * product.
+     */
     const submittedIds = variantDtos
       .map((item) => item.id)
       .filter((id): id is number => id !== undefined);
@@ -309,6 +313,9 @@ export class AdminProductsUpdateService {
       }
     }
 
+    /**
+     * Validate SKU uniqueness inside the submitted payload.
+     */
     const submittedSkus = variantDtos
       .map((item) => item.sku)
       .filter((sku): sku is string => sku !== undefined);
@@ -318,6 +325,9 @@ export class AdminProductsUpdateService {
       'Variant SKUs',
     );
 
+    /**
+     * Only one variant can be explicitly marked as the default.
+     */
     const defaultCount = variantDtos.filter(
       (item) => item.isDefault === true,
     ).length;
@@ -328,10 +338,42 @@ export class AdminProductsUpdateService {
       );
     }
 
+    /**
+     * A default variant must be active.
+     *
+     * Resolve its effective active state from the DTO when supplied;
+     * otherwise use the persisted state for existing variants.
+     */
+    const hasInactiveDefault = variantDtos.some((item) => {
+      if (item.isDefault !== true) {
+        return false;
+      }
+
+      if (item.active !== undefined) {
+        return item.active === false;
+      }
+
+      if (item.id !== undefined) {
+        return existingById.get(item.id)?.active === false;
+      }
+
+      return false;
+    });
+
+    if (hasInactiveDefault) {
+      throw new BadRequestException('The default variant must be active.');
+    }
+
+    /**
+     * Preserve the current active default as a fallback.
+     */
     const defaultVariant = existingVariants.find(
       (variant) => variant.isDefault && variant.active,
     );
 
+    /**
+     * Update existing variants or create new ones.
+     */
     for (const variantDto of variantDtos) {
       if (variantDto.id === undefined) {
         await this.createVariant(manager, product, variantDto);
@@ -347,28 +389,42 @@ export class AdminProductsUpdateService {
       await this.updateVariant(manager, variant, variantDto);
     }
 
+    /**
+     * Variants omitted from the payload are deactivated instead of deleted.
+     * This preserves historical references such as order items and inventory.
+     */
     const submittedIdSet = new Set(submittedIds);
 
     for (const variant of existingVariants) {
       if (!submittedIdSet.has(variant.id)) {
         variant.active = false;
         variant.isDefault = false;
+
         await repository.save(variant);
       }
     }
 
+    /**
+     * Reload the final variant state after all updates and creations.
+     */
     const currentVariants = await repository.find({
       where: { productId: product.id },
     });
 
     const activeVariants = currentVariants.filter((variant) => variant.active);
 
+    /**
+     * A product must always have at least one active variant.
+     */
     if (!activeVariants.length) {
       throw new BadRequestException(
         'A product must have at least one active variant.',
       );
     }
 
+    /**
+     * Validate the final active default state.
+     */
     const activeDefaultVariants = activeVariants.filter(
       (variant) => variant.isDefault,
     );
@@ -379,6 +435,10 @@ export class AdminProductsUpdateService {
       );
     }
 
+    /**
+     * If no active default remains, preserve the previous default when
+     * possible; otherwise select the first active variant.
+     */
     if (!activeDefaultVariants.length) {
       const preferred =
         (defaultVariant &&
@@ -386,9 +446,12 @@ export class AdminProductsUpdateService {
         activeVariants[0];
 
       preferred.isDefault = true;
+
       await repository.save(preferred);
     }
-  } /**
+  }
+
+  /**
    * Updates scalar fields and optional related sections of an existing
    * variant.
    *

@@ -213,6 +213,10 @@ export class AdminProductsCreateService {
       );
     }
 
+    if (defaultVariants.some((variant) => variant.active === false)) {
+      throw new BadRequestException('The default variant must be active.');
+    }
+
     const skus = dto.variants.map((variant) => variant.sku.trim());
 
     if (new Set(skus).size !== skus.length) {
@@ -301,6 +305,9 @@ export class AdminProductsCreateService {
   /**
    * Creates all variants and their related initial records.
    *
+   * When no variant is explicitly marked as default, the first active
+   * variant becomes the default variant.
+   *
    * @param manager Transaction-scoped entity manager.
    * @param product Persisted product.
    * @param dto Product creation data.
@@ -312,6 +319,17 @@ export class AdminProductsCreateService {
   ): Promise<void> {
     const variantRepository = manager.getRepository(ProductVariant);
     const priceHistoryRepository = manager.getRepository(ProductPriceHistory);
+
+    const explicitDefaultIndex = dto.variants.findIndex(
+      (variant) => variant.isDefault === true,
+    );
+
+    const fallbackDefaultIndex = dto.variants.findIndex(
+      (variant) => variant.active !== false,
+    );
+
+    const defaultVariantIndex =
+      explicitDefaultIndex >= 0 ? explicitDefaultIndex : fallbackDefaultIndex;
 
     for (let index = 0; index < dto.variants.length; index += 1) {
       const variantDto = dto.variants[index];
@@ -328,10 +346,7 @@ export class AdminProductsCreateService {
               ? null
               : String(variantDto.comparePrice),
           active: variantDto.active ?? true,
-          isDefault:
-            variantDto.isDefault ??
-            (index === 0 &&
-              !dto.variants.some((item) => item.isDefault === true)),
+          isDefault: index === defaultVariantIndex,
           minOrderQuantity: variantDto.minOrderQuantity ?? 1,
           orderQuantityStep: variantDto.orderQuantityStep ?? 1,
           sortOrder: variantDto.sortOrder ?? index,
