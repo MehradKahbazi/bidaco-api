@@ -452,25 +452,40 @@ export class AdminProductsUpdateService {
   }
 
   /**
-   * Updates scalar fields and optional related sections of an existing
-   * variant.
+   * Updates an existing product variant and its dependent records.
    *
-   * Price history is appended only when the price or compare price changes.
-   * Stock adjustments are delegated to the inventory movement workflow.
+   * This method supports partial updates. Only fields explicitly provided
+   * in the DTO are modified; omitted fields retain their current values.
    *
-   * @param manager Transaction-scoped entity manager.
-   * @param variant Existing persisted variant.
-   * @param dto Submitted variant update data.
-   * @returns Resolves when the variant and its supplied relations are updated.
+   * It also:
+   * - Checks SKU uniqueness when the SKU changes.
+   * - Updates pricing and records price history when necessary.
+   * - Updates the maximum online purchase quantity independently.
+   * - Replaces variant attributes when new attributes are provided.
+   * - Applies stock changes through the inventory adjustment mechanism.
+   *
+   * @param manager - Transaction-scoped TypeORM entity manager.
+   * @param variant - Existing variant entity to update.
+   * @param dto - Partial variant update data.
+   * @returns A promise that resolves when the update is completed.
+   * @throws BadRequestException When the requested SKU is already in use.
    */
   private async updateVariant(
     manager: EntityManager,
     variant: ProductVariant,
     dto: UpdateProductVariantDto,
   ): Promise<void> {
+    /**
+     * Keep the original prices to determine whether
+     * a new price history record should be created.
+     */
     const oldPrice = variant.price;
     const oldComparePrice = variant.comparePrice;
 
+    /**
+     * Normalize and validate the SKU only when a new SKU is provided.
+     * Exclude the current variant from the uniqueness check.
+     */
     if (dto.sku !== undefined) {
       const normalizedSku = dto.sku.trim();
 
@@ -493,6 +508,10 @@ export class AdminProductsUpdateService {
       variant.sku = normalizedSku;
     }
 
+    /**
+     * Update optional descriptive and pricing fields
+     * only when they are explicitly included in the request.
+     */
     if (dto.barcode !== undefined) {
       variant.barcode = dto.barcode;
     }
@@ -506,6 +525,9 @@ export class AdminProductsUpdateService {
         dto.comparePrice === null ? null : String(dto.comparePrice);
     }
 
+    /**
+     * Update the variant's activation and default selection states.
+     */
     if (dto.active !== undefined) {
       variant.active = dto.active;
     }
@@ -514,6 +536,9 @@ export class AdminProductsUpdateService {
       variant.isDefault = dto.isDefault;
     }
 
+    /**
+     * Update the minimum quantity and required order increment.
+     */
     if (dto.minOrderQuantity !== undefined) {
       variant.minOrderQuantity = dto.minOrderQuantity;
     }
@@ -522,17 +547,29 @@ export class AdminProductsUpdateService {
       variant.orderQuantityStep = dto.orderQuantityStep;
     }
 
+    /**
+     * Update the online purchase limit independently for this variant.
+     * When omitted, the existing limit remains unchanged.
+     */
+    if (dto.maxOnlineOrderQuantity !== undefined) {
+      variant.maxOnlineOrderQuantity = dto.maxOnlineOrderQuantity;
+    }
+
+    /**
+     * Update the display position when a new sort order is provided.
+     */
     if (dto.sortOrder !== undefined) {
       variant.sortOrder = dto.sortOrder;
     }
 
+    /**
+     * Persist the updated variant before processing its related records.
+     */
     await manager.getRepository(ProductVariant).save(variant);
 
     /**
-     * Preserve a price-history snapshot only when a monetary value changed.
-     *
-     * This avoids creating redundant history records when an administrator
-     * updates unrelated variant fields.
+     * Create a price history entry only if the selling price
+     * or comparison price has actually changed.
      */
     if (
       variant.price !== oldPrice ||
@@ -548,42 +585,71 @@ export class AdminProductsUpdateService {
       );
     }
 
+    /**
+     * Replace attribute relationships only when attributes
+     * are explicitly included in the update request.
+     */
     if (dto.attributes !== undefined) {
       await this.replaceVariantAttributes(manager, variant, dto.attributes);
     }
 
+    /**
+     * Apply stock changes through the inventory adjustment mechanism.
+     */
     if (dto.stocks !== undefined) {
       await this.applyStockDeltas(manager, variant, dto.stocks);
     }
   }
 
   /**
-   * Creates a new variant during a product update.
+   * Creates a new variant while updating an existing product.
    *
-   * New variants receive an initial price-history record. Any supplied stock
-   * changes are applied from a zero starting quantity through inventory
-   * movements.
+   * Unlike updateVariant, this method requires the essential creation
+   * fields to be present, including SKU, price, and maximum online
+   * purchase quantity.
    *
-   * @param manager Transaction-scoped entity manager.
-   * @param product Parent product.
-   * @param dto New variant data.
-   * @returns Resolves when the variant and its supplied relations are created.
-   * @throws BadRequestException When required SKU or price data is missing,
-   * or when the SKU is already in use.
+   * It also:
+   * - Checks SKU uniqueness across existing variants.
+   * - Persists the new variant.
+   * - Records its initial price.
+   * - Creates attribute relationships.
+   * - Applies initial stock allocations when provided.
+   *
+   * @param manager - Transaction-scoped TypeORM entity manager.
+   * @param product - Existing parent product.
+   * @param dto - Variant data used to create the new variant.
+   * @returns A promise that resolves when the variant is created.
+   * @throws BadRequestException When required fields are missing,
+   * invalid, or the SKU is already in use.
    */
   private async createVariant(
     manager: EntityManager,
     product: Product,
     dto: UpdateProductVariantDto,
   ): Promise<void> {
-    if (!dto.sku || dto.price === undefined) {
+    /**
+     * Validate the essential fields required to create a new variant.
+     * Existing variant update requests may omit these fields,
+     * but new variants must provide them.
+     */
+    if (
+      !dto.sku ||
+      dto.price === undefined ||
+      dto.maxOnlineOrderQuantity === undefined ||
+      !Number.isInteger(dto.maxOnlineOrderQuantity) ||
+      dto.maxOnlineOrderQuantity < 1
+    ) {
       throw new BadRequestException(
-        'A new variant requires both SKU and price.',
+        'A new variant requires SKU, price, and a valid maximum online order quantity.',
       );
     }
 
     const repository = manager.getRepository(ProductVariant);
 
+    /**
+     * Check SKU uniqueness, including soft-deleted variants,
+     * to prevent reusing an SKU that is still reserved in the database.
+     */
     const existingSku = await repository.findOne({
       where: { sku: dto.sku.trim() },
       withDeleted: true,
@@ -595,6 +661,10 @@ export class AdminProductsUpdateService {
       );
     }
 
+    /**
+     * Create and persist the new variant with its pricing
+     * and ordering configuration.
+     */
     const variant = await repository.save(
       repository.create({
         product,
@@ -609,10 +679,15 @@ export class AdminProductsUpdateService {
         isDefault: dto.isDefault ?? false,
         minOrderQuantity: dto.minOrderQuantity ?? 1,
         orderQuantityStep: dto.orderQuantityStep ?? 1,
+        maxOnlineOrderQuantity: dto.maxOnlineOrderQuantity,
         sortOrder: dto.sortOrder ?? null,
       }),
     );
 
+    /**
+     * Store the initial price as the first entry
+     * in the variant's price history.
+     */
     await manager.getRepository(ProductPriceHistory).save(
       manager.getRepository(ProductPriceHistory).create({
         variant,
@@ -622,10 +697,16 @@ export class AdminProductsUpdateService {
       }),
     );
 
+    /**
+     * Create attribute relationships when attributes are provided.
+     */
     if (dto.attributes !== undefined) {
       await this.replaceVariantAttributes(manager, variant, dto.attributes);
     }
 
+    /**
+     * Apply initial stock allocations when stock data is provided.
+     */
     if (dto.stocks !== undefined) {
       await this.applyStockDeltas(manager, variant, dto.stocks);
     }

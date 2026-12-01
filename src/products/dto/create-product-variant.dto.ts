@@ -105,6 +105,16 @@ export class CreateProductVariantDto {
   orderQuantityStep?: number;
 
   /**
+   * Maximum quantity allowed for online purchase of this variant.
+   *
+   * This field is required and must be a positive integer.
+   */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  maxOnlineOrderQuantity: number;
+
+  /**
    * Optional display position among the product's variants.
    */
   @IsOptional()

@@ -46,6 +46,10 @@ import { Product } from './product.entity';
   'chk_product_variants_order_quantity_step_positive',
   '`order_quantity_step` > 0',
 )
+@Check(
+  'chk_product_variants_max_online_order_quantity_positive',
+  '`max_online_order_quantity` > 0',
+)
 export class ProductVariant extends AppBaseEntity {
   /**
    * Identifier of the parent product.
@@ -160,6 +164,19 @@ export class ProductVariant extends AppBaseEntity {
     default: 1,
   })
   orderQuantityStep: number;
+
+  /**
+   * Maximum quantity of this variant that can be purchased online
+   * in a single order.
+   *
+   * This value is configured independently for every variant.
+   * Orders exceeding this limit must use the bulk order request flow.
+   */
+  @Column({
+    name: 'max_online_order_quantity',
+    type: 'int',
+  })
+  maxOnlineOrderQuantity: number;
 
   /**
    * Optional display and sorting position among sibling variants.

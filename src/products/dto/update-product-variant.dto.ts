@@ -120,6 +120,17 @@ export class UpdateProductVariantDto {
   orderQuantityStep?: number;
 
   /**
+   * Maximum quantity allowed for online purchase of this variant.
+   *
+   * When omitted, the current value remains unchanged.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  maxOnlineOrderQuantity?: number;
+
+  /**
    * Optional display position among sibling variants.
    */
   @IsOptional()

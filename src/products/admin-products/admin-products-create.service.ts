@@ -303,14 +303,24 @@ export class AdminProductsCreateService {
   }
 
   /**
-   * Creates all variants and their related initial records.
+   * Creates all variants belonging to a newly created product.
    *
-   * When no variant is explicitly marked as default, the first active
-   * variant becomes the default variant.
+   * For every variant, this method:
+   * - Validates the maximum online purchase quantity.
+   * - Determines whether the variant is the product's default variant.
+   * - Creates and persists the variant.
+   * - Records its initial price history.
+   * - Creates its attribute relationships.
+   * - Creates its initial warehouse stock allocations.
    *
-   * @param manager Transaction-scoped entity manager.
-   * @param product Persisted product.
-   * @param dto Product creation data.
+   * The operation uses the provided EntityManager so all changes
+   * participate in the parent product creation transaction.
+   *
+   * @param manager - Transaction-scoped TypeORM entity manager.
+   * @param product - Newly created parent product.
+   * @param dto - Product creation data containing its variants.
+   * @returns A promise that resolves when all variants are created.
+   * @throws BadRequestException When a variant has an invalid online quantity limit.
    */
   private async createVariants(
     manager: EntityManager,
@@ -320,6 +330,10 @@ export class AdminProductsCreateService {
     const variantRepository = manager.getRepository(ProductVariant);
     const priceHistoryRepository = manager.getRepository(ProductPriceHistory);
 
+    /**
+     * Prefer an explicitly selected default variant.
+     * If none is selected, use the first active variant.
+     */
     const explicitDefaultIndex = dto.variants.findIndex(
       (variant) => variant.isDefault === true,
     );
@@ -331,9 +345,30 @@ export class AdminProductsCreateService {
     const defaultVariantIndex =
       explicitDefaultIndex >= 0 ? explicitDefaultIndex : fallbackDefaultIndex;
 
+    /**
+     * Create each variant and its dependent records sequentially
+     * within the current database transaction.
+     */
     for (let index = 0; index < dto.variants.length; index += 1) {
       const variantDto = dto.variants[index];
 
+      /**
+       * Ensure every variant has a valid positive integer limit
+       * for online purchases.
+       */
+      if (
+        !Number.isInteger(variantDto.maxOnlineOrderQuantity) ||
+        variantDto.maxOnlineOrderQuantity < 1
+      ) {
+        throw new BadRequestException(
+          `Variant ${index + 1} must have a valid maximum online order quantity.`,
+        );
+      }
+
+      /**
+       * Persist the variant with its pricing, ordering rules,
+       * activation state, and online purchase limit.
+       */
       const variant = await variantRepository.save(
         variantRepository.create({
           product,
@@ -349,10 +384,15 @@ export class AdminProductsCreateService {
           isDefault: index === defaultVariantIndex,
           minOrderQuantity: variantDto.minOrderQuantity ?? 1,
           orderQuantityStep: variantDto.orderQuantityStep ?? 1,
+          maxOnlineOrderQuantity: variantDto.maxOnlineOrderQuantity,
           sortOrder: variantDto.sortOrder ?? index,
         }),
       );
 
+      /**
+       * Record the initial price so future price changes
+       * can be tracked independently.
+       */
       await priceHistoryRepository.save(
         priceHistoryRepository.create({
           variant,
@@ -362,12 +402,18 @@ export class AdminProductsCreateService {
         }),
       );
 
+      /**
+       * Create the attribute values associated with this variant.
+       */
       await this.createVariantAttributes(
         manager,
         variant,
         variantDto.attributes ?? [],
       );
 
+      /**
+       * Create the initial stock allocations for the variant.
+       */
       await this.createInitialStocks(
         manager,
         variant,
