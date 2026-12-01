@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, SelectQueryBuilder } from 'typeorm';
+import { Brackets, Repository, SelectQueryBuilder } from 'typeorm';
 
 import { Product } from '../entities/product.entity';
 import { ProductVariant } from '../entities/product-variant.entity';
@@ -9,8 +9,9 @@ import { AdminProductsQueryDto } from '../dto/admin-products-query.dto';
 /**
  * Provides read operations for the admin product management API.
  *
- * This service supports paginated product listing, text search, filtering,
- * and retrieving a product with its administrative relations.
+ * This service supports paginated product listing, text and identifier
+ * search, filtering, and retrieving a product with its administrative
+ * relations.
  *
  * Public product queries are handled separately by ProductsService.
  */
@@ -24,7 +25,7 @@ export class AdminProductsQueryService {
   /**
    * Returns a paginated list of products for the admin panel.
    *
-   * Search is performed against product name, slug, and variant SKU.
+   * Search is performed against product ID, name, slug, and variant SKU.
    * Products are ordered by creation date, newest first.
    *
    * @param query Pagination, search, and filter parameters.
@@ -149,6 +150,9 @@ export class AdminProductsQueryService {
   /**
    * Applies optional search and filter conditions to a product query.
    *
+   * Search matches product ID when the input is a valid numeric identifier.
+   * It also searches product name, slug, and variant SKU.
+   *
    * When hasActiveVariant is true, only products with at least one active
    * variant are returned. When false, products without active variants
    * are returned.
@@ -173,21 +177,48 @@ export class AdminProductsQueryService {
     }
 
     if (query.search?.trim()) {
-      const search = `%${this.escapeLike(query.search.trim())}%`;
+      const searchTerm = query.search.trim();
+      const escapedSearch = `%${this.escapeLike(searchTerm)}%`;
+      const numericId = /^\d+$/.test(searchTerm) ? Number(searchTerm) : null;
 
       queryBuilder.andWhere(
-        `(
-          product.name LIKE :search ESCAPE '\\\\'
-          OR product.slug LIKE :search ESCAPE '\\\\'
-          OR EXISTS (
-            SELECT 1
-            FROM product_variants searchVariant
-            WHERE searchVariant.product_id = product.id
-              AND searchVariant.sku LIKE :search ESCAPE '\\\\'
-              AND searchVariant.deleted_at IS NULL
-          )
-        )`,
-        { search },
+        new Brackets((searchBuilder) => {
+          if (
+            numericId !== null &&
+            Number.isSafeInteger(numericId) &&
+            numericId > 0
+          ) {
+            searchBuilder.where('product.id = :searchId', {
+              searchId: numericId,
+            });
+          }
+
+          const textSearch = `
+            product.name LIKE :search ESCAPE '\\\\'
+            OR product.slug LIKE :search ESCAPE '\\\\'
+            OR EXISTS (
+              SELECT 1
+              FROM product_variants searchVariant
+              WHERE searchVariant.product_id = product.id
+                AND searchVariant.sku LIKE :search ESCAPE '\\\\'
+                AND searchVariant.deleted_at IS NULL
+            )
+          `;
+
+          if (
+            numericId !== null &&
+            Number.isSafeInteger(numericId) &&
+            numericId > 0
+          ) {
+            searchBuilder.orWhere(`(${textSearch})`, {
+              search: escapedSearch,
+            });
+          } else {
+            searchBuilder.where(`(${textSearch})`, {
+              search: escapedSearch,
+            });
+          }
+        }),
       );
     }
 
