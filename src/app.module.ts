@@ -29,6 +29,7 @@ import { MediaModule } from './media/media.module';
 import { SeoModule } from './seo/seo.module';
 
 import { User } from './users/entities';
+import { BulkOrderRequestsModule } from './bulk-order-requests/bulk-order-requests.module';
 
 /**
  * Root application module.
@@ -127,7 +128,7 @@ import { User } from './users/entities';
      *
      * These modules provide the core functionality required to manage the
      * product catalog, its classification, product characteristics, brands,
-     * physical inventory, and customer shopping carts.
+     * physical inventory, customer shopping carts, and bulk order requests.
      *
      * CategoriesModule:
      * Manages the hierarchical category structure used to organize products.
@@ -157,6 +158,23 @@ import { User } from './users/entities';
      * separately so customers can choose between an eligible online
      * purchase and submitting the entire cart as a bulk order request.
      *
+     * BulkOrderRequestsModule:
+     * Manages customer requests for purchasing product quantities that
+     * exceed the maximum online order limit of individual product variants.
+     * Each request stores a snapshot of the requested product information,
+     * variant details, quantities, and prices at the time of submission.
+     *
+     * Bulk order requests are created independently of regular orders and
+     * do not reserve or deduct inventory upon submission.
+     * All requested items are validated and persisted within a single
+     * database transaction to prevent partial request creation.
+     *
+     * Supports payment evidence submissions by both customers and
+     * administrators, including payment tracking numbers, receipt images,
+     * and submission metadata.
+     * Administrators can review payment evidence and confirm or reject
+     * requests through the dedicated bulk order request lifecycle.
+     *
      * AttributesModule:
      * Manages reusable product and variant attribute definitions and their
      * predefined selectable values.
@@ -174,6 +192,14 @@ import { User } from './users/entities';
     ProductsModule,
     InventoryModule,
     CartModule,
+    BulkOrderRequestsModule,
+    AttributesModule,
+    BrandsModule,
+    CategoriesModule,
+    ProductsModule,
+    InventoryModule,
+    CartModule,
+    BulkOrderRequestsModule,
     AttributesModule,
     BrandsModule,
 
