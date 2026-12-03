@@ -38,6 +38,11 @@ export const PERMISSION_CODES = [
   'orders.update',
   'orders.cancel',
 
+  // Bulk Order Requests
+  'bulk-order-requests.read',
+  'bulk-order-requests.create',
+  'bulk-order-requests.update',
+
   // Payments
   'payments.read',
 
