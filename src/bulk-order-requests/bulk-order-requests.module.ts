@@ -7,6 +7,8 @@ import { BulkOrderRequestItem } from './entities/bulk-order-request-item.entity'
 import { BulkOrderRequestPaymentEvidence } from './entities/bulk-order-request-payment-evidence.entity';
 import { BulkOrderRequestsController } from './bulk-order-requests.controller';
 import { BulkOrderRequestsService } from './bulk-order-requests.service';
+import { AdminBulkOrderRequestsController } from './admin-bulk-order-requests.controller';
+import { AdminBulkOrderRequestsService } from './admin-bulk-order-requests.service';
 
 /**
  * Registers bulk order request controllers, services, and entities.
@@ -24,7 +26,7 @@ import { BulkOrderRequestsService } from './bulk-order-requests.service';
       ProductVariant,
     ]),
   ],
-  controllers: [BulkOrderRequestsController],
-  providers: [BulkOrderRequestsService],
+  controllers: [BulkOrderRequestsController, AdminBulkOrderRequestsController],
+  providers: [BulkOrderRequestsService, AdminBulkOrderRequestsService],
 })
 export class BulkOrderRequestsModule {}

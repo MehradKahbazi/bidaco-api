@@ -1,0 +1,179 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+} from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+} from '@nestjs/swagger';
+
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { Permissions } from '../common/decorators/permissions.decorator';
+import { CreatePaymentEvidenceDto } from './dto/create-payment-evidence.dto';
+import { RejectBulkOrderRequestDto } from './dto/reject-bulk-order-request.dto';
+import { ReviewPaymentEvidenceDto } from './dto/review-payment-evidence.dto';
+import { AdminBulkOrderRequestsService } from './admin-bulk-order-requests.service';
+
+/**
+ * Exposes administrator endpoints for managing bulk order requests.
+ *
+ * @remarks
+ * @Controller() registers the admin route prefix.
+ * @ApiBearerAuth() documents authentication in Swagger.
+ * Permissions are enforced by the application's global guards.
+ */
+@ApiTags('Admin - Bulk Order Requests')
+@ApiBearerAuth('access-token')
+@Controller('admin/bulk-order-requests')
+export class AdminBulkOrderRequestsController {
+  constructor(
+    private readonly adminBulkOrderRequestsService: AdminBulkOrderRequestsService,
+  ) {}
+
+  /**
+   * Returns all bulk order requests for the admin panel.
+   *
+   * @returns All requests with customer, items, and payment evidence.
+   *
+   * @remarks
+   * @Get() exposes the collection endpoint.
+   * Requires the bulk-order-requests.read permission.
+   */
+  @Get()
+  @Permissions('bulk-order-requests.read')
+  @ApiOperation({ summary: 'Get all bulk order requests' })
+  findAll() {
+    return this.adminBulkOrderRequestsService.findAll();
+  }
+
+  /**
+   * Returns the complete details of one bulk order request.
+   *
+   * @param requestId - Identifier of the requested bulk order.
+   * @returns The request and its related information.
+   *
+   * @remarks
+   * @Get(':requestId') exposes the request details endpoint.
+   * Requires the bulk-order-requests.read permission.
+   */
+  @Get(':requestId')
+  @Permissions('bulk-order-requests.read')
+  @ApiOperation({ summary: 'Get bulk order request details' })
+  @ApiParam({ name: 'requestId', type: Number })
+  findOne(@Param('requestId', ParseIntPipe) requestId: number) {
+    return this.adminBulkOrderRequestsService.findOne(requestId);
+  }
+
+  /**
+   * Adds payment evidence to a request on behalf of the customer.
+   *
+   * @param adminId - Identifier of the authenticated administrator.
+   * @param requestId - Identifier of the target request.
+   * @param dto - Payment tracking information and/or receipt image.
+   * @returns The newly created payment evidence.
+   *
+   * @remarks
+   * @Post(':requestId/payment-evidence') creates ADMIN-sourced evidence.
+   * Requires the bulk-order-requests.create permission.
+   */
+  @Post(':requestId/payment-evidence')
+  @Permissions('bulk-order-requests.create')
+  @ApiOperation({ summary: 'Add payment evidence to a bulk order request' })
+  @ApiParam({ name: 'requestId', type: Number })
+  submitPaymentEvidence(
+    @CurrentUser('sub') adminId: number,
+    @Param('requestId', ParseIntPipe) requestId: number,
+    @Body() dto: CreatePaymentEvidenceDto,
+  ) {
+    return this.adminBulkOrderRequestsService.submitPaymentEvidence(
+      adminId,
+      requestId,
+      dto,
+    );
+  }
+
+  /**
+   * Reviews an individual payment evidence.
+   *
+   * @param adminId - Identifier of the authenticated administrator.
+   * @param requestId - Identifier of the parent request.
+   * @param evidenceId - Identifier of the evidence to review.
+   * @param dto - Verification or rejection decision and optional note.
+   * @returns The updated payment evidence.
+   *
+   * @remarks
+   * @Patch(':requestId/payment-evidence/:evidenceId') reviews one evidence.
+   * Requires the bulk-order-requests.update permission.
+   */
+  @Patch(':requestId/payment-evidence/:evidenceId')
+  @Permissions('bulk-order-requests.update')
+  @ApiOperation({ summary: 'Review bulk order payment evidence' })
+  @ApiParam({ name: 'requestId', type: Number })
+  @ApiParam({ name: 'evidenceId', type: Number })
+  reviewPaymentEvidence(
+    @CurrentUser('sub') adminId: number,
+    @Param('requestId', ParseIntPipe) requestId: number,
+    @Param('evidenceId', ParseIntPipe) evidenceId: number,
+    @Body() dto: ReviewPaymentEvidenceDto,
+  ) {
+    return this.adminBulkOrderRequestsService.reviewPaymentEvidence(
+      adminId,
+      requestId,
+      evidenceId,
+      dto,
+    );
+  }
+
+  /**
+   * Confirms a bulk order request after payment verification.
+   *
+   * @param adminId - Identifier of the authenticated administrator.
+   * @param requestId - Identifier of the request to confirm.
+   * @returns The confirmed bulk order request.
+   *
+   * @remarks
+   * @Patch(':requestId/confirm') performs final confirmation.
+   * Requires the bulk-order-requests.update permission.
+   */
+  @Patch(':requestId/confirm')
+  @Permissions('bulk-order-requests.update')
+  @ApiOperation({ summary: 'Confirm a bulk order request' })
+  @ApiParam({ name: 'requestId', type: Number })
+  confirm(
+    @CurrentUser('sub') adminId: number,
+    @Param('requestId', ParseIntPipe) requestId: number,
+  ) {
+    return this.adminBulkOrderRequestsService.confirm(adminId, requestId);
+  }
+
+  /**
+   * Rejects a bulk order request with an administrator explanation.
+   *
+   * @param adminId - Identifier of the authenticated administrator.
+   * @param requestId - Identifier of the request to reject.
+   * @param dto - Required rejection reason.
+   * @returns The rejected bulk order request.
+   *
+   * @remarks
+   * @Patch(':requestId/reject') rejects the complete request.
+   * Requires the bulk-order-requests.update permission.
+   */
+  @Patch(':requestId/reject')
+  @Permissions('bulk-order-requests.update')
+  @ApiOperation({ summary: 'Reject a bulk order request' })
+  @ApiParam({ name: 'requestId', type: Number })
+  reject(
+    @CurrentUser('sub') adminId: number,
+    @Param('requestId', ParseIntPipe) requestId: number,
+    @Body() dto: RejectBulkOrderRequestDto,
+  ) {
+    return this.adminBulkOrderRequestsService.reject(adminId, requestId, dto);
+  }
+}

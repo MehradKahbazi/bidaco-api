@@ -10,16 +10,20 @@ import { DataSource, Repository } from 'typeorm';
 import { ProductStatus } from '../products/enums/product-status.enum';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { CreateBulkOrderRequestDto } from './dto/create-bulk-order-request.dto';
+import { CreatePaymentEvidenceDto } from './dto/create-payment-evidence.dto';
 import { BulkOrderRequest } from './entities/bulk-order-request.entity';
 import { BulkOrderRequestItem } from './entities/bulk-order-request-item.entity';
+import { BulkOrderRequestPaymentEvidence } from './entities/bulk-order-request-payment-evidence.entity';
 import { BulkOrderRequestStatus } from './enums/bulk-order-request-status.enum';
+import { PaymentEvidenceSource } from './enums/payment-evidence-source.enum';
+import { PaymentEvidenceStatus } from './enums/payment-evidence-status.enum';
 
 /**
- * Manages bulk order request creation and validation.
+ * Manages bulk order request creation and payment evidence submission.
  *
  * @remarks
  * Uses NestJS dependency injection through @Injectable().
- * All database writes are executed inside a TypeORM transaction.
+ * All database writes are executed inside TypeORM transactions.
  */
 @Injectable()
 export class BulkOrderRequestsService {
@@ -159,6 +163,86 @@ export class BulkOrderRequestsService {
     }
 
     return createdRequest;
+  }
+
+  /**
+   * Submits payment evidence for an existing bulk order request.
+   *
+   * @param customerId ID of the authenticated customer.
+   * @param requestId ID of the bulk order request.
+   * @param dto Payment tracking number, receipt image, and description.
+   * @remarks
+   * @Injectable() provides this service through NestJS dependency injection.
+   * Only the request owner can submit payment evidence.
+   * Evidence creation and request status updates are transactional.
+   * @returns The newly created payment evidence record.
+   * @throws BadRequestException If the evidence is empty or the request is closed.
+   * @throws NotFoundException If the request does not belong to the customer.
+   */
+  async submitPaymentEvidence(
+    customerId: number,
+    requestId: number,
+    dto: CreatePaymentEvidenceDto,
+  ): Promise<BulkOrderRequestPaymentEvidence> {
+    const trackingNumber = dto.trackingNumber?.trim() || null;
+    const description = dto.description?.trim() || null;
+    const receiptMediaId = dto.receiptMediaId ?? null;
+
+    if (!trackingNumber && !receiptMediaId) {
+      throw new BadRequestException(
+        'A payment tracking number or receipt image is required.',
+      );
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const requestRepository = manager.getRepository(BulkOrderRequest);
+      const evidenceRepository = manager.getRepository(
+        BulkOrderRequestPaymentEvidence,
+      );
+
+      const request = await requestRepository.findOne({
+        where: {
+          id: requestId,
+          customer: { id: customerId },
+        },
+        lock: {
+          mode: 'pessimistic_write',
+        },
+      });
+
+      if (!request) {
+        throw new NotFoundException('Bulk order request was not found.');
+      }
+
+      const allowedStatuses = [
+        BulkOrderRequestStatus.AWAITING_PAYMENT,
+        BulkOrderRequestStatus.PAYMENT_UNDER_REVIEW,
+      ];
+
+      if (!allowedStatuses.includes(request.status)) {
+        throw new BadRequestException(
+          'Payment evidence cannot be submitted for this request.',
+        );
+      }
+
+      const evidence = evidenceRepository.create({
+        request: { id: request.id },
+        source: PaymentEvidenceSource.CUSTOMER,
+        submittedBy: { id: customerId },
+        trackingNumber,
+        receiptMediaId,
+        description,
+        status: PaymentEvidenceStatus.PENDING,
+      });
+
+      const savedEvidence = await evidenceRepository.save(evidence);
+
+      request.status = BulkOrderRequestStatus.PAYMENT_UNDER_REVIEW;
+
+      await requestRepository.save(request);
+
+      return savedEvidence;
+    });
   }
 
   /**

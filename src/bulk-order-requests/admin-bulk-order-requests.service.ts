@@ -1,0 +1,363 @@
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
+
+import { CreatePaymentEvidenceDto } from './dto/create-payment-evidence.dto';
+import { RejectBulkOrderRequestDto } from './dto/reject-bulk-order-request.dto';
+import { ReviewPaymentEvidenceDto } from './dto/review-payment-evidence.dto';
+import { BulkOrderRequest } from './entities/bulk-order-request.entity';
+import { BulkOrderRequestPaymentEvidence } from './entities/bulk-order-request-payment-evidence.entity';
+import { BulkOrderRequestStatus } from './enums/bulk-order-request-status.enum';
+import { PaymentEvidenceSource } from './enums/payment-evidence-source.enum';
+import { PaymentEvidenceStatus } from './enums/payment-evidence-status.enum';
+
+/**
+ * Handles administrator operations for bulk order requests.
+ *
+ * @remarks
+ * Provides request management, payment evidence submission and review,
+ * and final confirmation or rejection of requests.
+ */
+@Injectable()
+export class AdminBulkOrderRequestsService {
+  constructor(
+    @InjectRepository(BulkOrderRequest)
+    private readonly requestsRepository: Repository<BulkOrderRequest>,
+    private readonly dataSource: DataSource,
+  ) {}
+
+  /**
+   * Returns all bulk order requests with their related information.
+   *
+   * @remarks
+   * Loads customer, request items, payment evidence, submitters,
+   * receipt media, and evidence reviewers.
+   * Results are ordered by descending request identifier.
+   *
+   * @returns All bulk order requests.
+   */
+  async findAll(): Promise<BulkOrderRequest[]> {
+    return this.requestsRepository.find({
+      relations: {
+        customer: true,
+        items: true,
+        paymentEvidences: {
+          submittedBy: true,
+          receiptMedia: true,
+          reviewedBy: true,
+        },
+        reviewedBy: true,
+      },
+      order: {
+        id: 'DESC',
+      },
+    });
+  }
+
+  /**
+   * Returns one bulk order request by its identifier.
+   *
+   * @param requestId - Identifier of the requested bulk order.
+   * @returns The request and its related information.
+   * @throws NotFoundException When the request does not exist.
+   */
+  async findOne(requestId: number): Promise<BulkOrderRequest> {
+    const request = await this.requestsRepository.findOne({
+      where: { id: requestId },
+      relations: {
+        customer: true,
+        items: true,
+        paymentEvidences: {
+          submittedBy: true,
+          receiptMedia: true,
+          reviewedBy: true,
+        },
+        reviewedBy: true,
+      },
+    });
+
+    if (!request) {
+      throw new NotFoundException('درخواست خرید عمده پیدا نشد.');
+    }
+
+    return request;
+  }
+
+  /**
+   * Adds payment evidence to a bulk order request as an administrator.
+   *
+   * @param adminId - Identifier of the authenticated administrator.
+   * @param requestId - Identifier of the target request.
+   * @param dto - Tracking number, receipt media, and optional description.
+   * @returns The newly created payment evidence.
+   * @throws NotFoundException When the request does not exist.
+   * @throws BadRequestException When the request cannot accept evidence.
+   *
+   * @remarks
+   * @Post() creates evidence with ADMIN as its source.
+   * The request status changes to PAYMENT_UNDER_REVIEW.
+   */
+  async submitPaymentEvidence(
+    adminId: number,
+    requestId: number,
+    dto: CreatePaymentEvidenceDto,
+  ): Promise<BulkOrderRequestPaymentEvidence> {
+    const trackingNumber = dto.trackingNumber?.trim() || null;
+    const description = dto.description?.trim() || null;
+
+    if (!trackingNumber && !dto.receiptMediaId) {
+      throw new BadRequestException(
+        'ثبت شماره پیگیری یا تصویر رسید الزامی است.',
+      );
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const request = await this.getLockedRequest(manager, requestId);
+
+      this.ensureRequestCanBeReviewed(request);
+
+      const evidenceRepository = manager.getRepository(
+        BulkOrderRequestPaymentEvidence,
+      );
+
+      const evidence = evidenceRepository.create({
+        request: { id: requestId } as never,
+        source: PaymentEvidenceSource.ADMIN,
+        submittedBy: { id: adminId } as never,
+        trackingNumber,
+        receiptMediaId: dto.receiptMediaId ?? null,
+        description,
+        status: PaymentEvidenceStatus.PENDING,
+      });
+
+      const savedEvidence = await evidenceRepository.save(evidence);
+
+      request.status = BulkOrderRequestStatus.PAYMENT_UNDER_REVIEW;
+
+      await manager.getRepository(BulkOrderRequest).save(request);
+
+      return savedEvidence;
+    });
+  }
+
+  /**
+   * Reviews one payment evidence independently.
+   *
+   * @param adminId - Identifier of the authenticated administrator.
+   * @param requestId - Identifier of the parent request.
+   * @param evidenceId - Identifier of the payment evidence.
+   * @param dto - Verification or rejection decision and optional note.
+   * @returns The updated payment evidence.
+   * @throws NotFoundException When the request or evidence does not exist.
+   * @throws BadRequestException When the evidence is not pending.
+   *
+   * @remarks
+   * @Patch() updates only the selected evidence.
+   * Rejecting evidence does not reject the entire bulk order request.
+   */
+  async reviewPaymentEvidence(
+    adminId: number,
+    requestId: number,
+    evidenceId: number,
+    dto: ReviewPaymentEvidenceDto,
+  ): Promise<BulkOrderRequestPaymentEvidence> {
+    return this.dataSource.transaction(async (manager) => {
+      const request = await this.getLockedRequest(manager, requestId);
+
+      this.ensureRequestCanBeReviewed(request);
+
+      const evidenceRepository = manager.getRepository(
+        BulkOrderRequestPaymentEvidence,
+      );
+
+      const evidence = await evidenceRepository.findOne({
+        where: {
+          id: evidenceId,
+          request: { id: requestId },
+        },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!evidence) {
+        throw new NotFoundException('مدرک پرداخت پیدا نشد.');
+      }
+
+      if (evidence.status !== PaymentEvidenceStatus.PENDING) {
+        throw new BadRequestException('این مدرک پرداخت قبلاً بررسی شده است.');
+      }
+
+      evidence.status = dto.status;
+      evidence.reviewedBy = { id: adminId } as never;
+      evidence.reviewedAt = new Date();
+      evidence.reviewNote = dto.reviewNote?.trim() || null;
+
+      const savedEvidence = await evidenceRepository.save(evidence);
+
+      const remainingEvidence = await evidenceRepository.find({
+        where: {
+          request: { id: requestId },
+        },
+        select: {
+          id: true,
+          status: true,
+        },
+      });
+
+      const hasUnresolvedEvidence = remainingEvidence.some(
+        (item) =>
+          item.status === PaymentEvidenceStatus.PENDING ||
+          item.status === PaymentEvidenceStatus.VERIFIED,
+      );
+
+      request.status = hasUnresolvedEvidence
+        ? BulkOrderRequestStatus.PAYMENT_UNDER_REVIEW
+        : BulkOrderRequestStatus.AWAITING_PAYMENT;
+
+      await manager.getRepository(BulkOrderRequest).save(request);
+
+      return savedEvidence;
+    });
+  }
+
+  /**
+   * Confirms a bulk order request after verifying its payment.
+   *
+   * @param adminId - Identifier of the authenticated administrator.
+   * @param requestId - Identifier of the request to confirm.
+   * @returns The updated bulk order request.
+   * @throws NotFoundException When the request does not exist.
+   * @throws BadRequestException When no verified payment evidence exists.
+   *
+   * @remarks
+   * @Patch() performs the final request confirmation.
+   * At least one payment evidence must have VERIFIED status.
+   */
+  async confirm(adminId: number, requestId: number): Promise<BulkOrderRequest> {
+    await this.dataSource.transaction(async (manager) => {
+      const request = await this.getLockedRequest(manager, requestId);
+
+      this.ensureRequestCanBeReviewed(request);
+
+      const verifiedEvidenceCount = await manager
+        .getRepository(BulkOrderRequestPaymentEvidence)
+        .count({
+          where: {
+            request: { id: requestId },
+            status: PaymentEvidenceStatus.VERIFIED,
+          },
+        });
+
+      if (verifiedEvidenceCount === 0) {
+        throw new BadRequestException(
+          'برای تأیید درخواست، حداقل یک مدرک پرداخت باید تأیید شده باشد.',
+        );
+      }
+
+      request.status = BulkOrderRequestStatus.CONFIRMED;
+      request.reviewedBy = { id: adminId } as never;
+      request.reviewedAt = new Date();
+      request.rejectionReason = null;
+
+      await manager.getRepository(BulkOrderRequest).save(request);
+    });
+
+    return this.findOne(requestId);
+  }
+
+  /**
+   * Rejects a bulk order request with a required explanation.
+   *
+   * @param adminId - Identifier of the authenticated administrator.
+   * @param requestId - Identifier of the request to reject.
+   * @param dto - Rejection reason supplied by the administrator.
+   * @returns The updated bulk order request.
+   * @throws NotFoundException When the request does not exist.
+   * @throws BadRequestException When the reason is empty or the request is closed.
+   *
+   * @remarks
+   * @Patch() records the rejection reason, reviewer, and review time.
+   * Rejection applies to the whole request, not an individual evidence.
+   */
+  async reject(
+    adminId: number,
+    requestId: number,
+    dto: RejectBulkOrderRequestDto,
+  ): Promise<BulkOrderRequest> {
+    const reason = dto.reason.trim();
+
+    if (!reason) {
+      throw new BadRequestException('دلیل رد درخواست الزامی است.');
+    }
+
+    await this.dataSource.transaction(async (manager) => {
+      const request = await this.getLockedRequest(manager, requestId);
+
+      this.ensureRequestCanBeReviewed(request);
+
+      request.status = BulkOrderRequestStatus.REJECTED;
+      request.rejectionReason = reason;
+      request.reviewedBy = { id: adminId } as never;
+      request.reviewedAt = new Date();
+
+      await manager.getRepository(BulkOrderRequest).save(request);
+    });
+
+    return this.findOne(requestId);
+  }
+
+  /**
+   * Loads and locks a bulk order request inside a transaction.
+   *
+   * @param manager - Active TypeORM transaction manager.
+   * @param requestId - Identifier of the request to load.
+   * @returns The locked bulk order request.
+   * @throws NotFoundException When the request does not exist.
+   *
+   * @remarks
+   * Pessimistic locking prevents concurrent administrative
+   * operations from changing the same request simultaneously.
+   */
+  private async getLockedRequest(
+    manager: EntityManager,
+    requestId: number,
+  ): Promise<BulkOrderRequest> {
+    const request = await manager.getRepository(BulkOrderRequest).findOne({
+      where: { id: requestId },
+      lock: { mode: 'pessimistic_write' },
+    });
+
+    if (!request) {
+      throw new NotFoundException('درخواست خرید عمده پیدا نشد.');
+    }
+
+    return request;
+  }
+
+  /**
+   * Ensures that a request is still open for administrative review.
+   *
+   * @param request - Request whose status must be checked.
+   * @returns Nothing when the request can still be reviewed.
+   * @throws BadRequestException When the request is already closed.
+   *
+   * @remarks
+   * Confirmed, rejected, and cancelled requests are immutable
+   * through the payment review workflow.
+   */
+  private ensureRequestCanBeReviewed(request: BulkOrderRequest): void {
+    const allowedStatuses = [
+      BulkOrderRequestStatus.AWAITING_PAYMENT,
+      BulkOrderRequestStatus.PAYMENT_UNDER_REVIEW,
+    ];
+
+    if (!allowedStatuses.includes(request.status)) {
+      throw new BadRequestException(
+        'وضعیت درخواست اجازه انجام این عملیات را نمی‌دهد.',
+      );
+    }
+  }
+}
