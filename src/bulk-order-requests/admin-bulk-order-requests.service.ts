@@ -6,6 +6,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 
+import { Media } from '../media/entities/media.entity';
 import { CreatePaymentEvidenceDto } from './dto/create-payment-evidence.dto';
 import { RejectBulkOrderRequestDto } from './dto/reject-bulk-order-request.dto';
 import { ReviewPaymentEvidenceDto } from './dto/review-payment-evidence.dto';
@@ -94,11 +95,11 @@ export class AdminBulkOrderRequestsService {
    * @param requestId - Identifier of the target request.
    * @param dto - Tracking number, receipt media, and optional description.
    * @returns The newly created payment evidence.
-   * @throws NotFoundException When the request does not exist.
+   * @throws NotFoundException When the request or receipt media does not exist.
    * @throws BadRequestException When the request cannot accept evidence.
    *
    * @remarks
-   * @Post() creates evidence with ADMIN as its source.
+   * Creates evidence with ADMIN as its source.
    * The request status changes to PAYMENT_UNDER_REVIEW.
    */
   async submitPaymentEvidence(
@@ -119,6 +120,17 @@ export class AdminBulkOrderRequestsService {
       const request = await this.getLockedRequest(manager, requestId);
 
       this.ensureRequestCanBeReviewed(request);
+
+      if (dto.receiptMediaId) {
+        const receiptMedia = await manager.getRepository(Media).findOne({
+          where: { id: dto.receiptMediaId },
+          select: { id: true },
+        });
+
+        if (!receiptMedia) {
+          throw new NotFoundException('تصویر رسید پرداخت پیدا نشد.');
+        }
+      }
 
       const evidenceRepository = manager.getRepository(
         BulkOrderRequestPaymentEvidence,
@@ -156,7 +168,7 @@ export class AdminBulkOrderRequestsService {
    * @throws BadRequestException When the evidence is not pending.
    *
    * @remarks
-   * @Patch() updates only the selected evidence.
+   * Updates only the selected evidence.
    * Rejecting evidence does not reject the entire bulk order request.
    */
   async reviewPaymentEvidence(
@@ -233,7 +245,7 @@ export class AdminBulkOrderRequestsService {
    * @throws BadRequestException When no verified payment evidence exists.
    *
    * @remarks
-   * @Patch() performs the final request confirmation.
+   * Performs the final request confirmation.
    * At least one payment evidence must have VERIFIED status.
    */
   async confirm(adminId: number, requestId: number): Promise<BulkOrderRequest> {
@@ -279,7 +291,7 @@ export class AdminBulkOrderRequestsService {
    * @throws BadRequestException When the reason is empty or the request is closed.
    *
    * @remarks
-   * @Patch() records the rejection reason, reviewer, and review time.
+   * Records the rejection reason, reviewer, and review time.
    * Rejection applies to the whole request, not an individual evidence.
    */
   async reject(
