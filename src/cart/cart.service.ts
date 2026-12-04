@@ -6,25 +6,37 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 
-import { User } from '../users/entities/user.entity';
-import { ProductStatus } from '../products/enums/product-status.enum';
 import { ProductVariant } from '../products/entities/product-variant.entity';
-
-import { Cart } from './entities/cart.entity';
-import { CartItem } from './entities/cart-item.entity';
+import { ProductStatus } from '../products/enums/product-status.enum';
+import { User } from '../users/entities/user.entity';
 
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
+import { CartItem } from './entities/cart-item.entity';
+import { Cart } from './entities/cart.entity';
 
 /**
  * Handles persistent shopping cart operations for authenticated customers.
  *
+ * Provides functionality for retrieving, creating, updating, and removing
+ * cart items while validating product availability and ordering rules.
+ *
+ * @remarks
  * Cart quantities are allowed to exceed the online purchase limit.
  * The online limit is returned with each variant so the checkout flow can
  * offer the customer the online-purchase or bulk-request choice.
+ *
+ * Online purchase limits must be enforced during checkout, not in this
+ * service. Product availability and minimum quantity rules are enforced here.
  */
 @Injectable()
 export class CartService {
+  /**
+   * Creates the CartService and injects its required dependencies.
+   *
+   * @param cartRepository Repository used for retrieving and creating carts.
+   * @param dataSource TypeORM data source used for transactional operations.
+   */
   constructor(
     @InjectRepository(Cart)
     private readonly cartRepository: Repository<Cart>,
@@ -33,6 +45,10 @@ export class CartService {
 
   /**
    * Returns the authenticated user's cart and its current items.
+   *
+   * Loads the cart items together with their product variants and products.
+   * If the user does not have a cart, a consistent empty-cart response is
+   * returned without creating a new database record.
    *
    * @param userId Authenticated customer identifier.
    * @returns Cart details and calculated totals.
@@ -63,10 +79,17 @@ export class CartService {
    *
    * Existing quantities are aggregated by variant. A pessimistic lock on
    * the cart row serializes concurrent modifications for the same cart.
+   * The operation is executed inside a database transaction.
    *
    * @param userId Authenticated customer identifier.
    * @param dto Variant identifier and quantity to add.
    * @returns Updated cart.
+   * @throws NotFoundException If the cart or selected variant is unavailable.
+   * @throws BadRequestException If the requested quantity violates ordering rules.
+   *
+   * @remarks
+   * The online purchase limit is intentionally not enforced here.
+   * The current variant price is used when creating or updating the item.
    */
   async addItem(userId: number, dto: AddCartItemDto) {
     const cart = await this.getOrCreateCart(userId);
@@ -119,6 +142,7 @@ export class CartService {
       if (existingItem) {
         existingItem.quantity = nextQuantity;
         existingItem.unitPrice = variant.price;
+
         await itemRepository.save(existingItem);
       } else {
         const item = itemRepository.create({
@@ -139,11 +163,20 @@ export class CartService {
    * Replaces the quantity of an existing cart item.
    *
    * The item must belong to the authenticated user's cart.
+   * Its associated product and variant must remain available.
+   * The update is executed inside a database transaction.
    *
    * @param userId Authenticated customer identifier.
    * @param itemId Cart item identifier.
    * @param dto New total quantity.
    * @returns Updated cart.
+   * @throws NotFoundException If the requested cart item does not exist.
+   * @throws BadRequestException If the product is unavailable or
+   * the requested quantity violates ordering rules.
+   *
+   * @remarks
+   * The quantity provided by the DTO replaces the existing quantity.
+   * It is not added to the previous quantity.
    */
   async updateItem(userId: number, itemId: number, dto: UpdateCartItemDto) {
     const cart = await this.getOrCreateCart(userId);
@@ -188,9 +221,14 @@ export class CartService {
   /**
    * Removes one item from the authenticated user's cart.
    *
+   * The deletion query checks both the item identifier and cart identifier
+   * to prevent customers from removing items belonging to other users.
+   *
    * @param userId Authenticated customer identifier.
    * @param itemId Cart item identifier.
    * @returns Updated cart.
+   * @throws NotFoundException If the requested item does not exist
+   * in the authenticated user's cart.
    */
   async removeItem(userId: number, itemId: number) {
     const cart = await this.getOrCreateCart(userId);
@@ -213,20 +251,43 @@ export class CartService {
   /**
    * Removes all items from the authenticated user's cart.
    *
+   * The cart itself is preserved so the customer can continue shopping
+   * without creating another cart.
+   *
    * @param userId Authenticated customer identifier.
-   * @returns Empty cart summary.
+   * @returns Empty cart response.
+   *
+   * @remarks
+   * The cart row is locked inside a transaction to coordinate this
+   * operation with other cart modifications that use the same lock.
+   * If no cart exists, an empty response is returned without creating one.
    */
   async clearCart(userId: number) {
-    const cart = await this.getOrCreateCart(userId);
+    return this.dataSource.transaction(async (manager) => {
+      const cartRepository = manager.getRepository(Cart);
+      const itemRepository = manager.getRepository(CartItem);
 
-    await this.dataSource
-      .getRepository(CartItem)
-      .createQueryBuilder()
-      .delete()
-      .where('cart_id = :cartId', { cartId: cart.id })
-      .execute();
+      const cart = await cartRepository.findOne({
+        where: {
+          user: { id: userId },
+        },
+        lock: {
+          mode: 'pessimistic_write',
+        },
+      });
 
-    return this.buildEmptyCart(cart.id);
+      if (!cart) {
+        return this.buildEmptyCart();
+      }
+
+      await itemRepository
+        .createQueryBuilder()
+        .delete()
+        .where('cart_id = :cartId', { cartId: cart.id })
+        .execute();
+
+      return this.buildEmptyCart(cart.id);
+    });
   }
 
   /**
@@ -238,6 +299,8 @@ export class CartService {
    *
    * @param userId Authenticated customer identifier.
    * @returns Existing or newly created cart.
+   * @throws Error If cart creation fails and no concurrently created
+   * cart can be found.
    */
   private async getOrCreateCart(userId: number): Promise<Cart> {
     let cart = await this.cartRepository.findOne({
@@ -274,10 +337,16 @@ export class CartService {
   /**
    * Validates a requested quantity against the variant's ordering rules.
    *
-   * The online purchase limit is intentionally not enforced here.
+   * Checks that the requested quantity is an integer, satisfies the
+   * minimum order quantity, and follows the configured quantity step.
    *
    * @param variant Product variant being ordered.
    * @param quantity Requested total quantity.
+   * @returns Nothing if the quantity is valid.
+   * @throws BadRequestException If the quantity violates ordering rules.
+   *
+   * @remarks
+   * The online purchase limit is intentionally not enforced here.
    */
   private validateQuantity(variant: ProductVariant, quantity: number): void {
     const minimum = variant.minOrderQuantity;
@@ -299,8 +368,15 @@ export class CartService {
   /**
    * Converts a persisted cart into the public API response.
    *
+   * Maps each cart item to its product and variant details and calculates
+   * item totals and cart summary values.
+   *
    * @param cart Cart with its item, variant, and product relations loaded.
    * @returns Cart response with item and summary information.
+   *
+   * @remarks
+   * The current variant price is used instead of the stored cart item price.
+   * Monetary values are currently returned as JavaScript numbers.
    */
   private mapCart(cart: Cart) {
     const items = (cart.items ?? []).map((item) => {
@@ -344,8 +420,11 @@ export class CartService {
   /**
    * Builds a consistent empty-cart response.
    *
+   * This method is used when a customer does not have a persisted cart
+   * or when an existing cart contains no items.
+   *
    * @param cartId Optional existing cart identifier.
-   * @returns Empty cart response.
+   * @returns Empty cart response with zeroed summary values.
    */
   private buildEmptyCart(cartId: number | null = null) {
     return {
