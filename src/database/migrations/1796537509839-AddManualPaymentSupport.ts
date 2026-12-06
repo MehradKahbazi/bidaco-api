@@ -30,8 +30,8 @@ function readCountResult(result: unknown): number {
 
   const count = Number(countValue);
 
-  if (!Number.isFinite(count)) {
-    throw new Error('COUNT query returned a non-finite count value.');
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new Error('COUNT query returned an invalid count value.');
   }
 
   return count;
@@ -84,22 +84,51 @@ export class AddManualPaymentSupport1796537509839 implements MigrationInterface 
   /**
    * Reverts the manual payment schema changes.
    *
-   * Rollback is blocked while manual payment records exist.
+   * Rollback is blocked if manual payment records or payment transaction
+   * audit data exist, preventing irreversible data loss.
    *
    * @param queryRunner TypeORM migration query runner.
    */
   public async down(queryRunner: QueryRunner): Promise<void> {
-    const result: unknown = await queryRunner.query(`
-  SELECT COUNT(*) AS count
-  FROM \`payments\`
-  WHERE \`payment_method\` = 'MANUAL'
-`);
+    const manualPaymentsResult: unknown = await queryRunner.query(`
+      SELECT COUNT(*) AS count
+      FROM \`payments\`
+      WHERE \`payment_method\` = 'MANUAL'
+    `);
 
-    const manualPaymentsCount = readCountResult(result);
+    const manualPaymentsCount = readCountResult(manualPaymentsResult);
 
     if (manualPaymentsCount > 0) {
       throw new Error(
-        'Cannot revert manual payment support while MANUAL payment records exist.',
+        `Cannot revert manual payment support: ${manualPaymentsCount} MANUAL payment record(s) exist.`,
+      );
+    }
+
+    const notesResult: unknown = await queryRunner.query(`
+      SELECT COUNT(*) AS count
+      FROM \`payment_transactions\`
+      WHERE \`note\` IS NOT NULL
+    `);
+
+    const notesCount = readCountResult(notesResult);
+
+    if (notesCount > 0) {
+      throw new Error(
+        `Cannot revert manual payment support: ${notesCount} payment transaction note(s) exist.`,
+      );
+    }
+
+    const performedByResult: unknown = await queryRunner.query(`
+      SELECT COUNT(*) AS count
+      FROM \`payment_transactions\`
+      WHERE \`performed_by_user_id\` IS NOT NULL
+    `);
+
+    const performedByCount = readCountResult(performedByResult);
+
+    if (performedByCount > 0) {
+      throw new Error(
+        `Cannot revert manual payment support: ${performedByCount} payment transaction audit record(s) exist.`,
       );
     }
 
