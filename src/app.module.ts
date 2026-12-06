@@ -31,6 +31,7 @@ import { SeoModule } from './seo/seo.module';
 import { User } from './users/entities';
 import { BulkOrderRequestsModule } from './bulk-order-requests/bulk-order-requests.module';
 import { OrdersModule } from './orders/orders.module';
+import { PaymentsModule } from './payments/payments.module';
 
 /**
  * Root application module.
@@ -130,7 +131,7 @@ import { OrdersModule } from './orders/orders.module';
      * These modules provide the core functionality required to manage the
      * product catalog, its classification, product characteristics, brands,
      * physical inventory, customer shopping carts, bulk order requests,
-     * and regular customer orders.
+     * regular customer orders, and payment processing.
      *
      * CategoriesModule:
      * Manages the hierarchical category structure used to organize products.
@@ -173,6 +174,26 @@ import { OrdersModule } from './orders/orders.module';
      * details, and cancel eligible pending orders.
      * Inventory reservations are released when an order is canceled.
      *
+     * PaymentsModule:
+     * Manages payment records and transaction histories associated with
+     * regular customer orders.
+     * Supports gateway-independent payment processing and internal manual
+     * test payments, while keeping payment records independent of any
+     * specific payment provider.
+     *
+     * Administrators with the required permissions can create and review
+     * manual test payments, including approving or rejecting pending
+     * payment attempts.
+     *
+     * Successful payment confirmation and the transition of the associated
+     * order to the confirmed state are performed within a single database
+     * transaction to maintain payment and order consistency.
+     *
+     * Failed payment attempts leave the order pending and preserve its
+     * inventory reservations, allowing subsequent payment attempts.
+     * Gateway-specific integrations can be added independently without
+     * changing the core payment lifecycle.
+     *
      * BulkOrderRequestsModule:
      * Manages customer requests for purchasing product quantities that
      * exceed the maximum online order limit of individual product variants.
@@ -208,6 +229,7 @@ import { OrdersModule } from './orders/orders.module';
     InventoryModule,
     CartModule,
     OrdersModule,
+    PaymentsModule,
     BulkOrderRequestsModule,
     AttributesModule,
     BrandsModule,

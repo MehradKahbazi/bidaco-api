@@ -42,6 +42,47 @@ export class OrdersService {
   ) {}
 
   /**
+   * Confirms an order after a successful payment.
+   *
+   * This method must be called with the EntityManager of the active
+   * payment transaction. The order update is therefore committed or
+   * rolled back together with the associated payment update.
+   *
+   * @param manager Active transaction entity manager.
+   * @param orderId Order identifier.
+   * @returns The confirmed order.
+   * @throws NotFoundException If the order does not exist.
+   * @throws ConflictException If the order is not pending.
+   */
+  async confirmOrderAfterPayment(
+    manager: EntityManager,
+    orderId: number,
+  ): Promise<Order> {
+    const orderRepository = manager.getRepository(Order);
+
+    const order = await orderRepository
+      .createQueryBuilder('order')
+      .where('order.id = :orderId', { orderId })
+      .setLock('pessimistic_write')
+      .getOne();
+
+    if (!order) {
+      throw new NotFoundException('Order was not found.');
+    }
+
+    if (order.status !== OrderStatus.PENDING) {
+      throw new ConflictException(
+        'Only pending orders can be confirmed after payment.',
+      );
+    }
+
+    order.status = OrderStatus.CONFIRMED;
+    order.confirmedAt = new Date();
+
+    return orderRepository.save(order);
+  }
+
+  /**
    * Creates an online order from eligible items in the customer's cart.
    *
    * The method validates the address, product availability, ordering rules,
