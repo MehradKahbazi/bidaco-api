@@ -9,6 +9,8 @@ import { DataSource, Repository } from 'typeorm';
 
 import { ProductStatus } from '../products/enums/product-status.enum';
 import { ProductVariant } from '../products/entities/product-variant.entity';
+import { Cart } from '../cart/entities/cart.entity';
+import { CartItem } from '../cart/entities/cart-item.entity';
 import { CreateBulkOrderRequestDto } from './dto/create-bulk-order-request.dto';
 import { CreatePaymentEvidenceDto } from './dto/create-payment-evidence.dto';
 import { BulkOrderRequest } from './entities/bulk-order-request.entity';
@@ -19,11 +21,32 @@ import { PaymentEvidenceSource } from './enums/payment-evidence-source.enum';
 import { PaymentEvidenceStatus } from './enums/payment-evidence-status.enum';
 
 /**
- * Manages bulk order request creation and payment evidence submission.
+ * Customer-safe representation of a bulk order request.
+ *
+ * Internal administrator notes and user relations are intentionally omitted.
+ */
+type CustomerBulkOrderRequest = Pick<
+  BulkOrderRequest,
+  | 'id'
+  | 'requestNumber'
+  | 'status'
+  | 'subtotal'
+  | 'customerNote'
+  | 'rejectionReason'
+  | 'reviewedAt'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'deletedAt'
+  | 'items'
+  | 'paymentEvidences'
+>;
+
+/**
+ * Manages customer bulk order requests and payment evidence submissions.
  *
  * @remarks
- * Uses NestJS dependency injection through @Injectable().
  * All database writes are executed inside TypeORM transactions.
+ * Customer read operations are always scoped to the authenticated customer.
  */
 @Injectable()
 export class BulkOrderRequestsService {
@@ -32,9 +55,6 @@ export class BulkOrderRequestsService {
    *
    * @param bulkOrderRequestRepository Repository for bulk order requests.
    * @param dataSource TypeORM data source for transactional operations.
-   * @remarks
-   * @InjectRepository() provides the request repository.
-   * DataSource is injected by NestJS for transaction management.
    */
   constructor(
     @InjectRepository(BulkOrderRequest)
@@ -43,22 +63,92 @@ export class BulkOrderRequestsService {
   ) {}
 
   /**
-   * Creates a bulk order request for the authenticated customer.
+   * Returns all bulk order requests belonging to the authenticated customer.
+   *
+   * @param customerId ID of the authenticated customer.
+   * @returns Customer-owned requests ordered from newest to oldest.
+   */
+  async findMine(customerId: number): Promise<CustomerBulkOrderRequest[]> {
+    const requests = await this.bulkOrderRequestRepository.find({
+      where: {
+        customer: { id: customerId },
+      },
+      relations: {
+        items: true,
+        paymentEvidences: {
+          receiptMedia: true,
+        },
+      },
+      order: {
+        id: 'DESC',
+      },
+    });
+
+    return requests.map((request) => this.toCustomerRequest(request));
+  }
+
+  /**
+   * Returns one bulk order request belonging to the authenticated customer.
+   *
+   * @param customerId ID of the authenticated customer.
+   * @param requestId ID of the requested bulk order.
+   * @returns The request with its items and payment evidence.
+   * @throws NotFoundException When the request does not exist or is not owned
+   * by the authenticated customer.
+   */
+  async findMineById(
+    customerId: number,
+    requestId: number,
+  ): Promise<CustomerBulkOrderRequest> {
+    const request = await this.bulkOrderRequestRepository.findOne({
+      where: {
+        id: requestId,
+        customer: { id: customerId },
+      },
+      relations: {
+        items: true,
+        paymentEvidences: {
+          receiptMedia: true,
+        },
+      },
+    });
+
+    if (!request) {
+      throw new NotFoundException('Bulk order request was not found.');
+    }
+
+    return this.toCustomerRequest(request);
+  }
+
+  /**
+   * Creates a bulk order request from items currently stored in the customer's
+   * shopping cart.
    *
    * @param customerId ID of the customer creating the request.
    * @param dto Requested variant IDs, quantities, and optional note.
-   * @remarks
-   * Validates every variant and quantity before saving the request.
-   * All items and the request are persisted atomically in one transaction.
-   * At least one item must exceed its online order quantity limit.
    * @returns The created request with its items.
-   * @throws BadRequestException If the payload or quantities are invalid.
-   * @throws NotFoundException If any requested variant is unavailable.
+   * @throws BadRequestException If the payload or cart quantities are invalid.
+   * @throws NotFoundException If the customer cart does not exist.
+   *
+   * @remarks
+   * The customer's cart and its items are locked before validation.
+   * Every submitted variant must exist in the customer's cart.
+   * Submitted quantities must exactly match the current cart quantities.
+   * Every submitted quantity must exceed its variant's online order limit.
+   * Only successfully submitted cart items are removed.
+   * Request creation and cart item removal are atomic.
+   * No inventory is reserved for bulk order requests.
    */
   async create(
     customerId: number,
     dto: CreateBulkOrderRequestDto,
   ): Promise<BulkOrderRequest> {
+    if (!dto.items?.length) {
+      throw new BadRequestException(
+        'At least one product variant is required.',
+      );
+    }
+
     const variantIds = dto.items.map((item) => item.variantId);
 
     if (new Set(variantIds).size !== variantIds.length) {
@@ -68,49 +158,71 @@ export class BulkOrderRequestsService {
     }
 
     const requestId = await this.dataSource.transaction(async (manager) => {
-      const variantRepository = manager.getRepository(ProductVariant);
+      const cartRepository = manager.getRepository(Cart);
+      const cartItemRepository = manager.getRepository(CartItem);
       const requestRepository = manager.getRepository(BulkOrderRequest);
       const itemRepository = manager.getRepository(BulkOrderRequestItem);
 
-      const variants = await variantRepository
-        .createQueryBuilder('variant')
+      const cart = await cartRepository
+        .createQueryBuilder('cart')
+        .innerJoin('cart.user', 'user')
+        .where('user.id = :customerId', { customerId })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!cart) {
+        throw new NotFoundException('Cart not found.');
+      }
+
+      const cartItems = await cartItemRepository
+        .createQueryBuilder('cartItem')
+        .innerJoin('cartItem.cart', 'cart')
+        .innerJoinAndSelect('cartItem.variant', 'variant')
         .innerJoinAndSelect('variant.product', 'product')
-        .where('variant.id IN (:...variantIds)', { variantIds })
-        .andWhere('variant.active = :active', { active: true })
-        .andWhere('product.status = :status', {
-          status: ProductStatus.ACTIVE,
-        })
-        .orderBy('variant.id', 'ASC')
+        .where('cart.id = :cartId', { cartId: cart.id })
+        .orderBy('cartItem.id', 'ASC')
         .setLock('pessimistic_write')
         .getMany();
 
-      if (variants.length !== variantIds.length) {
-        throw new NotFoundException(
-          'One or more requested product variants are unavailable.',
-        );
-      }
-
-      const variantsMap = new Map(
-        variants.map((variant) => [variant.id, variant]),
+      const cartItemsByVariantId = new Map(
+        cartItems.map((cartItem) => [cartItem.variant.id, cartItem]),
       );
 
       const requestItems: Partial<BulkOrderRequestItem>[] = [];
+      const consumedCartItemIds: number[] = [];
+
       let subtotal = 0n;
-      let hasBulkQuantity = false;
 
       for (const requestedItem of dto.items) {
-        const variant = variantsMap.get(requestedItem.variantId);
+        const cartItem = cartItemsByVariantId.get(requestedItem.variantId);
 
-        if (!variant) {
-          throw new NotFoundException(
-            `Product variant ${requestedItem.variantId} was not found.`,
+        if (!cartItem) {
+          throw new BadRequestException(
+            `Product variant ${requestedItem.variantId} is not in your cart.`,
+          );
+        }
+
+        if (cartItem.quantity !== requestedItem.quantity) {
+          throw new BadRequestException(
+            `Cart quantity for variant ${requestedItem.variantId} has changed. Please refresh your cart.`,
+          );
+        }
+
+        const variant = cartItem.variant;
+        const product = variant.product;
+
+        if (!variant.active || product.status !== ProductStatus.ACTIVE) {
+          throw new BadRequestException(
+            `Product variant ${variant.sku} is no longer available.`,
           );
         }
 
         this.validateQuantity(variant, requestedItem.quantity);
 
-        if (requestedItem.quantity > variant.maxOnlineOrderQuantity) {
-          hasBulkQuantity = true;
+        if (requestedItem.quantity <= variant.maxOnlineOrderQuantity) {
+          throw new BadRequestException(
+            `Quantity for ${variant.sku} must exceed its online order limit of ${variant.maxOnlineOrderQuantity}.`,
+          );
         }
 
         const unitPrice = BigInt(variant.price);
@@ -119,22 +231,18 @@ export class BulkOrderRequestsService {
         subtotal += totalPrice;
 
         requestItems.push({
-          productId: variant.product.id,
+          productId: product.id,
           variantId: variant.id,
           variant,
-          productName: variant.product.name,
+          productName: product.name,
           sku: variant.sku,
           variantTitle: null,
           quantity: requestedItem.quantity,
           unitPrice: unitPrice.toString(),
           totalPrice: totalPrice.toString(),
         });
-      }
 
-      if (!hasBulkQuantity) {
-        throw new BadRequestException(
-          'At least one item must exceed its online order limit.',
-        );
+        consumedCartItemIds.push(cartItem.id);
       }
 
       const request = requestRepository.create({
@@ -148,11 +256,16 @@ export class BulkOrderRequestsService {
 
       const savedRequest = await requestRepository.save(request);
 
+      await cartItemRepository.delete(consumedCartItemIds);
+
       return savedRequest.id;
     });
 
     const createdRequest = await this.bulkOrderRequestRepository.findOne({
-      where: { id: requestId },
+      where: {
+        id: requestId,
+        customer: { id: customerId },
+      },
       relations: {
         items: true,
       },
@@ -171,13 +284,13 @@ export class BulkOrderRequestsService {
    * @param customerId ID of the authenticated customer.
    * @param requestId ID of the bulk order request.
    * @param dto Payment tracking number, receipt image, and description.
-   * @remarks
-   * @Injectable() provides this service through NestJS dependency injection.
-   * Only the request owner can submit payment evidence.
-   * Evidence creation and request status updates are transactional.
    * @returns The newly created payment evidence record.
    * @throws BadRequestException If the evidence is empty or the request is closed.
    * @throws NotFoundException If the request does not belong to the customer.
+   *
+   * @remarks
+   * Only the request owner can submit payment evidence.
+   * Evidence creation and request status updates are transactional.
    */
   async submitPaymentEvidence(
     customerId: number,
@@ -246,15 +359,41 @@ export class BulkOrderRequestsService {
   }
 
   /**
+   * Removes administrator-only fields from a request before returning it
+   * through a customer-facing endpoint.
+   *
+   * @param request Loaded bulk order request.
+   * @returns A customer-safe request representation.
+   */
+  private toCustomerRequest(
+    request: BulkOrderRequest,
+  ): CustomerBulkOrderRequest {
+    return {
+      id: request.id,
+      requestNumber: request.requestNumber,
+      status: request.status,
+      subtotal: request.subtotal,
+      customerNote: request.customerNote,
+      rejectionReason: request.rejectionReason,
+      reviewedAt: request.reviewedAt,
+      createdAt: request.createdAt,
+      updatedAt: request.updatedAt,
+      deletedAt: request.deletedAt,
+      items: request.items,
+      paymentEvidences: request.paymentEvidences,
+    };
+  }
+
+  /**
    * Validates the requested quantity for a product variant.
    *
    * @param variant Product variant containing order constraints.
    * @param quantity Quantity requested by the customer.
+   * @throws BadRequestException If the quantity violates order constraints.
+   *
    * @remarks
    * Checks the minimum order quantity and configured quantity step.
-   * This method does not validate the online order maximum.
-   * @returns void
-   * @throws BadRequestException If the quantity violates order constraints.
+   * The online maximum is checked separately when creating the request.
    */
   private validateQuantity(variant: ProductVariant, quantity: number): void {
     const minQuantity = variant.minOrderQuantity;
@@ -276,9 +415,6 @@ export class BulkOrderRequestsService {
   /**
    * Generates a unique identifier for a bulk order request.
    *
-   * @remarks
-   * Combines a base-36 timestamp with a cryptographically generated suffix.
-   * The result is intended for human-readable request identification.
    * @returns A unique request number with the BULK prefix.
    */
   private generateRequestNumber(): string {

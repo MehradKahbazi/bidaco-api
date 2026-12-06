@@ -9,6 +9,7 @@ import { BulkOrderRequestsController } from './bulk-order-requests.controller';
 import { BulkOrderRequestsService } from './bulk-order-requests.service';
 import { AdminBulkOrderRequestsController } from './admin-bulk-order-requests.controller';
 import { AdminBulkOrderRequestsService } from './admin-bulk-order-requests.service';
+import { MediaModule } from '../media/media.module';
 
 /**
  * Registers bulk order request controllers, services, and entities.
@@ -25,6 +26,7 @@ import { AdminBulkOrderRequestsService } from './admin-bulk-order-requests.servi
       BulkOrderRequestPaymentEvidence,
       ProductVariant,
     ]),
+    MediaModule,
   ],
   controllers: [BulkOrderRequestsController, AdminBulkOrderRequestsController],
   providers: [BulkOrderRequestsService, AdminBulkOrderRequestsService],
