@@ -45,6 +45,7 @@ export const PERMISSION_CODES = [
 
   // Payments
   'payments.read',
+  'payments.update',
 
   // Shipping
   'shipping.read',

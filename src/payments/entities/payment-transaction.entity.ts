@@ -4,25 +4,18 @@ import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { Payment } from './payment.entity';
 
 /**
- * Stores an individual interaction with a payment gateway.
+ * Stores an individual payment lifecycle event.
  *
- * A payment can have multiple transactions, allowing the application
- * to retain the history of gateway requests and their responses.
- *
- * @remarks
- * Each transaction belongs to one payment and is deleted when its
- * associated payment is deleted.
+ * Records manual payment creation and review actions as well as future
+ * payment gateway interactions.
  */
 @Entity('payment_transactions')
 @Index(['payment', 'createdAt'])
 @Index(['gatewayReference'])
+@Index(['performedByUserId'])
 export class PaymentTransaction extends AppBaseEntity {
   /**
-   * Payment attempt associated with this gateway interaction.
-   *
-   * @remarks
-   * This is a required relation. Deleting the payment also deletes
-   * its associated transaction records.
+   * Payment attempt associated with this event.
    */
   @ManyToOne(() => Payment, (payment) => payment.transactions, {
     onDelete: 'CASCADE',
@@ -31,19 +24,18 @@ export class PaymentTransaction extends AppBaseEntity {
   payment!: Payment;
 
   /**
-   * Type of gateway action performed.
+   * Type of action performed.
    *
-   * Examples may include payment initialization, verification,
-   * or refund requests.
+   * Examples include MANUAL_CREATED, MANUAL_APPROVED,
+   * MANUAL_REJECTED, INITIALIZE, and VERIFY.
    */
-  @Column({ length: 80 })
+  @Column({
+    length: 80,
+  })
   action!: string;
 
   /**
-   * Reference identifier returned or used by the payment gateway.
-   *
-   * This value can be null when the gateway has not returned
-   * a reference identifier.
+   * Reference identifier returned or used by a payment gateway.
    */
   @Column({
     name: 'gateway_reference',
@@ -54,20 +46,43 @@ export class PaymentTransaction extends AppBaseEntity {
   gatewayReference!: string | null;
 
   /**
-   * Status reported by the payment gateway for this interaction.
-   *
-   * The value is stored as a string to support gateway-specific
-   * response statuses.
+   * Status associated with this individual event.
    */
-  @Column({ type: 'varchar', length: 50, nullable: true })
+  @Column({
+    type: 'varchar',
+    length: 50,
+    nullable: true,
+  })
   status!: string | null;
 
   /**
-   * Raw response payload returned by the payment gateway.
-   *
-   * This field is useful for troubleshooting and auditing gateway
-   * interactions. It may be null when no response is available.
+   * Additional event information or gateway response.
    */
-  @Column({ type: 'json', nullable: true })
+  @Column({
+    type: 'json',
+    nullable: true,
+  })
   response!: Record<string, unknown> | null;
+
+  /**
+   * Identifier of the user who performed this event.
+   *
+   * Null is used for system-generated events. This scalar identifier is
+   * retained as audit metadata and does not create a user foreign key.
+   */
+  @Column({
+    name: 'performed_by_user_id',
+    type: 'int',
+    nullable: true,
+  })
+  performedByUserId!: number | null;
+
+  /**
+   * Optional administrative note associated with this event.
+   */
+  @Column({
+    type: 'text',
+    nullable: true,
+  })
+  note!: string | null;
 }
