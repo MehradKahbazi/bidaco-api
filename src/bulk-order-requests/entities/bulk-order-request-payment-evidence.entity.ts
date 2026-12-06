@@ -1,4 +1,4 @@
-import { Check, Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
+import { Check, Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { Media } from '../../media/entities/media.entity';
@@ -15,6 +15,14 @@ import { BulkOrderRequest } from './bulk-order-request.entity';
  * or both. Each proof is reviewed independently.
  */
 @Entity('bulk_order_request_payment_evidences')
+@Index('IDX_bulk_order_request_payment_evidences_request_created_at', [
+  'request',
+  'createdAt',
+])
+@Index('IDX_bulk_order_request_payment_evidences_status_created_at', [
+  'status',
+  'createdAt',
+])
 @Check(
   'CHK_bulk_order_request_payment_evidences_has_proof',
   "NULLIF(TRIM(`tracking_number`), '') IS NOT NULL OR `receipt_media_id` IS NOT NULL",
@@ -98,6 +106,7 @@ export class BulkOrderRequestPaymentEvidence extends AppBaseEntity {
   })
   @JoinColumn({
     name: 'request_id',
+    foreignKeyConstraintName: 'FK_bulk_order_request_payment_evidences_request',
   })
   request: BulkOrderRequest;
 
@@ -112,6 +121,8 @@ export class BulkOrderRequestPaymentEvidence extends AppBaseEntity {
   })
   @JoinColumn({
     name: 'submitted_by_user_id',
+    foreignKeyConstraintName:
+      'FK_bulk_order_request_payment_evidences_submitter',
   })
   submittedBy: User;
 
@@ -126,6 +137,7 @@ export class BulkOrderRequestPaymentEvidence extends AppBaseEntity {
   })
   @JoinColumn({
     name: 'receipt_media_id',
+    foreignKeyConstraintName: 'FK_bulk_order_request_payment_evidences_media',
   })
   receiptMedia: Media | null;
 
@@ -138,6 +150,8 @@ export class BulkOrderRequestPaymentEvidence extends AppBaseEntity {
   })
   @JoinColumn({
     name: 'reviewed_by_user_id',
+    foreignKeyConstraintName:
+      'FK_bulk_order_request_payment_evidences_reviewer',
   })
   reviewedBy: User | null;
 }

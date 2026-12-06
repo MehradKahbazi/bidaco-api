@@ -1,4 +1,4 @@
-import { Check, Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
+import { Check, Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { ProductVariant } from '../../products/entities/product-variant.entity';
@@ -13,6 +13,10 @@ import { BulkOrderRequest } from './bulk-order-request.entity';
  * product or variant changes later.
  */
 @Entity('bulk_order_request_items')
+@Index('IDX_bulk_order_request_items_request_created_at', [
+  'request',
+  'createdAt',
+])
 @Check('CHK_bulk_order_request_items_quantity_positive', '`quantity` > 0')
 @Check(
   'CHK_bulk_order_request_items_unit_price_non_negative',
@@ -121,6 +125,7 @@ export class BulkOrderRequestItem extends AppBaseEntity {
   })
   @JoinColumn({
     name: 'request_id',
+    foreignKeyConstraintName: 'FK_bulk_order_request_items_request',
   })
   request: BulkOrderRequest;
 
@@ -135,6 +140,7 @@ export class BulkOrderRequestItem extends AppBaseEntity {
   })
   @JoinColumn({
     name: 'variant_id',
+    foreignKeyConstraintName: 'FK_bulk_order_request_items_variant',
   })
   variant: ProductVariant | null;
 }

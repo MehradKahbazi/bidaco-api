@@ -2,6 +2,7 @@ import {
   Check,
   Column,
   Entity,
+  Index,
   JoinColumn,
   ManyToOne,
   OneToMany,
@@ -21,6 +22,11 @@ import { BulkOrderRequestPaymentEvidence } from './bulk-order-request-payment-ev
  * Their payment is completed outside the website.
  */
 @Entity('bulk_order_requests')
+@Index('UQ_bulk_order_requests_request_number', ['requestNumber'], {
+  unique: true,
+})
+@Index('IDX_bulk_order_requests_customer_created_at', ['customer', 'createdAt'])
+@Index('IDX_bulk_order_requests_status_created_at', ['status', 'createdAt'])
 @Check('CHK_bulk_order_requests_subtotal_non_negative', '`subtotal` >= 0')
 export class BulkOrderRequest extends AppBaseEntity {
   /**
@@ -30,7 +36,6 @@ export class BulkOrderRequest extends AppBaseEntity {
     name: 'request_number',
     type: 'varchar',
     length: 80,
-    unique: true,
   })
   requestNumber: string;
 
@@ -103,6 +108,7 @@ export class BulkOrderRequest extends AppBaseEntity {
   })
   @JoinColumn({
     name: 'customer_id',
+    foreignKeyConstraintName: 'FK_bulk_order_requests_customer',
   })
   customer: User;
 
@@ -115,6 +121,7 @@ export class BulkOrderRequest extends AppBaseEntity {
   })
   @JoinColumn({
     name: 'reviewed_by',
+    foreignKeyConstraintName: 'FK_bulk_order_requests_reviewer',
   })
   reviewedBy: User | null;
 
