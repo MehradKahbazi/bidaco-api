@@ -7,56 +7,83 @@ import {
 import { DataSource } from 'typeorm';
 
 import { Order } from '../orders/entities/order.entity';
-import { OrdersService } from '../orders/orders.service';
 import { OrderStatus } from '../orders/enums/order-status.enum';
+import { OrdersService } from '../orders/orders.service';
 
+import { AdminPaymentsQueryDto } from './dto/admin-payments-query.dto';
 import { Payment } from './entities/payment.entity';
 import { PaymentTransaction } from './entities/payment-transaction.entity';
+import { PaymentGateway } from './enums/payment-gateway.enum';
 import { PaymentMethod } from './enums/payment-method.enum';
 import { PaymentStatus } from './enums/payment-status.enum';
 
-import { AdminPaymentsQueryDto } from './dto/admin-payments-query.dto';
-import { CreateManualTestPaymentDto } from './dto/create-manual-test-payment.dto';
-import { ReviewManualTestPaymentDto } from './dto/review-manual-test-payment.dto';
-
 /**
- * Handles payment attempts, administrative manual test reviews,
- * customer payment history, and payment transaction records.
+ * Handles online payment processing, customer payment history,
+ * administrative payment queries, and payment transaction records.
  *
- * Gateway-specific initialization and verification are intentionally
- * kept outside this service so gateway integrations can be added later.
+ * The TEST gateway simulates a successful online payment while
+ * a real payment gateway has not yet been integrated.
+ *
+ * Payment creation, transaction logging, and order confirmation
+ * are performed inside the same database transaction.
+ *
+ * @class PaymentsService
  */
 @Injectable()
 export class PaymentsService {
+  /**
+   * Creates the payments service.
+   *
+   * @param dataSource TypeORM data source.
+   * @param ordersService Order lifecycle service.
+   */
   constructor(
     private readonly dataSource: DataSource,
     private readonly ordersService: OrdersService,
   ) {}
 
   /**
-   * Creates an internal manual test payment for a pending order.
+   * Processes a simulated online payment for a customer's order.
    *
-   * The amount is copied from the order and is never accepted from
-   * the request payload.
+   * The payment amount is always derived from the order total.
+   * The customer cannot provide or modify the payment amount.
    *
-   * Only one pending payment attempt is allowed per order at a time.
-   * A new attempt can be created after the previous attempt has failed.
+   * The order is locked to prevent concurrent payment attempts.
+   * Payment creation, transaction logging, and order confirmation
+   * are committed atomically.
    *
+   * Repeated requests for an already successfully paid order
+   * return the existing payment history without creating duplicates.
+   *
+   * If a successful payment exists while its order is still pending,
+   * the order is confirmed within the current transaction.
+   *
+   * Canceled orders can never be confirmed through this operation.
+   *
+   * Only one pending payment attempt is allowed per order.
+   *
+   * @param userId Authenticated customer identifier.
    * @param orderId Order identifier.
-   * @param performedByUserId Administrator identifier.
-   * @param dto Optional administrative note.
-   * @returns The created payment with its transaction history.
+   * @returns Customer-safe payment history.
+   * @throws ConflictException When test payment mode is disabled
+   * or the order cannot be paid.
+   * @throws NotFoundException When the order does not belong to the customer.
+   * @throws BadRequestException When the order total is invalid.
    */
-  async createManualTestPayment(
-    orderId: number,
-    performedByUserId: number,
-    dto: CreateManualTestPaymentDto,
-  ): Promise<Payment> {
-    const paymentId = await this.dataSource.transaction(async (manager) => {
+  async processTestGatewayPayment(userId: number, orderId: number) {
+    if (process.env.PAYMENT_TEST_MODE !== 'true') {
+      throw new ConflictException(
+        'Test payment processing is currently disabled.',
+      );
+    }
+
+    await this.dataSource.transaction(async (manager) => {
       const order = await manager
         .getRepository(Order)
         .createQueryBuilder('order')
+        .innerJoin('order.user', 'user')
         .where('order.id = :orderId', { orderId })
+        .andWhere('user.id = :userId', { userId })
         .setLock('pessimistic_write')
         .getOne();
 
@@ -64,30 +91,70 @@ export class PaymentsService {
         throw new NotFoundException('Order was not found.');
       }
 
-      if (order.status !== OrderStatus.PENDING) {
+      const paymentRepository = manager.getRepository(Payment);
+
+      const successfulPayments = await paymentRepository.find({
+        where: {
+          order: { id: order.id },
+          status: PaymentStatus.SUCCESS,
+        },
+        order: {
+          createdAt: 'ASC',
+          id: 'ASC',
+        },
+      });
+
+      if (successfulPayments.length > 1) {
         throw new ConflictException(
-          'A manual test payment can only be created for a pending order.',
+          'Multiple successful payments exist for this order. Manual investigation is required.',
         );
+      }
+
+      const successfulPayment = successfulPayments[0];
+
+      if (successfulPayment) {
+        if (BigInt(successfulPayment.amount) !== BigInt(order.totalAmount)) {
+          throw new ConflictException(
+            'The existing successful payment does not match the order total.',
+          );
+        }
+
+        if (order.status === OrderStatus.CANCELED) {
+          throw new ConflictException(
+            'A canceled order cannot be confirmed through payment processing.',
+          );
+        }
+
+        if (order.status === OrderStatus.PENDING) {
+          await this.ordersService.confirmOrderAfterPayment(manager, order.id);
+
+          return;
+        }
+
+        const alreadyConfirmedStatuses: OrderStatus[] = [
+          OrderStatus.CONFIRMED,
+          OrderStatus.PROCESSING,
+          OrderStatus.PACKED,
+          OrderStatus.SHIPPED,
+          OrderStatus.DELIVERED,
+        ];
+
+        if (!alreadyConfirmedStatuses.includes(order.status)) {
+          throw new ConflictException(
+            'The order status is inconsistent with its successful payment.',
+          );
+        }
+
+        return;
+      }
+
+      if (order.status !== OrderStatus.PENDING) {
+        throw new ConflictException('Only pending orders can be paid.');
       }
 
       if (BigInt(order.totalAmount) <= 0n) {
         throw new BadRequestException(
           'An order with a zero total amount does not require a payment.',
-        );
-      }
-
-      const paymentRepository = manager.getRepository(Payment);
-
-      const successfulPayment = await paymentRepository.findOne({
-        where: {
-          order: { id: order.id },
-          status: PaymentStatus.SUCCESS,
-        },
-      });
-
-      if (successfulPayment) {
-        throw new ConflictException(
-          'This order already has a successful payment.',
         );
       }
 
@@ -104,178 +171,53 @@ export class PaymentsService {
         );
       }
 
+      const now = new Date();
+
       const payment = paymentRepository.create({
         order,
-        paymentMethod: PaymentMethod.MANUAL,
-        gateway: null,
-        status: PaymentStatus.PENDING,
+        paymentMethod: PaymentMethod.GATEWAY,
+        gateway: PaymentGateway.TEST,
+        status: PaymentStatus.SUCCESS,
         amount: order.totalAmount,
         authority: null,
         transactionId: null,
-        paidAt: null,
+        paidAt: now,
       });
 
       const savedPayment = await paymentRepository.save(payment);
 
-      const transactionRepository = manager.getRepository(PaymentTransaction);
-
-      const transaction = transactionRepository.create({
+      const transaction = manager.getRepository(PaymentTransaction).create({
         payment: savedPayment,
-        action: 'MANUAL_TEST_CREATED',
-        status: PaymentStatus.PENDING,
+        action: 'TEST_GATEWAY_PAYMENT_SUCCEEDED',
+        status: PaymentStatus.SUCCESS,
         gatewayReference: null,
-        response: null,
-        performedByUserId,
-        note: dto.note ?? 'Internal manual test payment created.',
+        response: {
+          gateway: PaymentGateway.TEST,
+          simulated: true,
+        },
+        performedByUserId: null,
+        note: 'Simulated online payment completed successfully.',
       });
 
-      await transactionRepository.save(transaction);
+      await manager.getRepository(PaymentTransaction).save(transaction);
 
-      return savedPayment.id;
+      await this.ordersService.confirmOrderAfterPayment(manager, order.id);
     });
 
-    return this.getAdminPaymentById(paymentId);
-  }
-
-  /**
-   * Reviews a pending manual test payment.
-   *
-   * Approval and order confirmation are committed in the same database
-   * transaction. Rejection leaves the order pending and its inventory
-   * reservations unchanged.
-   *
-   * The order row is locked before the payment row to serialize payment
-   * reviews and prevent multiple successful payments for the same order.
-   *
-   * @param paymentId Payment identifier.
-   * @param performedByUserId Administrator identifier.
-   * @param dto Review result and optional note.
-   * @returns The reviewed payment with its transaction history.
-   */
-  async reviewManualTestPayment(
-    paymentId: number,
-    performedByUserId: number,
-    dto: ReviewManualTestPaymentDto,
-  ): Promise<Payment> {
-    await this.dataSource.transaction(async (manager) => {
-      const paymentReference = await manager.getRepository(Payment).findOne({
-        where: { id: paymentId },
-        relations: { order: true },
-      });
-
-      if (!paymentReference) {
-        throw new NotFoundException('Payment was not found.');
-      }
-
-      const order = await manager
-        .getRepository(Order)
-        .createQueryBuilder('order')
-        .where('order.id = :orderId', {
-          orderId: paymentReference.order.id,
-        })
-        .setLock('pessimistic_write')
-        .getOne();
-
-      if (!order) {
-        throw new NotFoundException('Payment order was not found.');
-      }
-
-      const payment = await manager
-        .getRepository(Payment)
-        .createQueryBuilder('payment')
-        .innerJoinAndSelect('payment.order', 'order')
-        .where('payment.id = :paymentId', { paymentId })
-        .setLock('pessimistic_write')
-        .getOne();
-
-      if (!payment) {
-        throw new NotFoundException('Payment was not found.');
-      }
-
-      if (payment.paymentMethod !== PaymentMethod.MANUAL) {
-        throw new BadRequestException(
-          'Only manual test payments can be reviewed through this operation.',
-        );
-      }
-
-      if (payment.status !== PaymentStatus.PENDING) {
-        throw new ConflictException('Only pending payments can be reviewed.');
-      }
-
-      const now = new Date();
-
-      if (dto.status === PaymentStatus.SUCCESS) {
-        if (order.status !== OrderStatus.PENDING) {
-          throw new ConflictException(
-            'Only pending orders can be confirmed by payment.',
-          );
-        }
-
-        if (BigInt(payment.amount) !== BigInt(order.totalAmount)) {
-          throw new ConflictException(
-            'Payment amount does not match the current order total.',
-          );
-        }
-
-        const successfulPayment = await manager.getRepository(Payment).findOne({
-          where: {
-            order: { id: order.id },
-            status: PaymentStatus.SUCCESS,
-          },
-        });
-
-        if (successfulPayment) {
-          throw new ConflictException(
-            'This order already has a successful payment.',
-          );
-        }
-
-        await this.ordersService.confirmOrderAfterPayment(manager, order.id);
-
-        payment.status = PaymentStatus.SUCCESS;
-        payment.paidAt = now;
-      } else {
-        payment.status = PaymentStatus.FAILED;
-        payment.paidAt = null;
-      }
-
-      await manager.getRepository(Payment).save(payment);
-
-      const transactionRepository = manager.getRepository(PaymentTransaction);
-
-      const transaction = transactionRepository.create({
-        payment,
-        action:
-          dto.status === PaymentStatus.SUCCESS
-            ? 'MANUAL_TEST_APPROVED'
-            : 'MANUAL_TEST_REJECTED',
-        status: dto.status,
-        gatewayReference: null,
-        response: null,
-        performedByUserId,
-        note:
-          dto.note ??
-          (dto.status === PaymentStatus.SUCCESS
-            ? 'Internal manual test payment approved.'
-            : 'Internal manual test payment rejected.'),
-      });
-
-      await transactionRepository.save(transaction);
-    });
-
-    return this.getAdminPaymentById(paymentId);
+    return this.getCustomerOrderPayments(userId, orderId);
   }
 
   /**
    * Retrieves payment attempts belonging to the authenticated customer's
    * own order.
    *
-   * Raw gateway responses and internal administrator identifiers are
-   * deliberately excluded from the customer-facing result.
+   * Internal notes, raw gateway responses, gateway references,
+   * and administrator identifiers are excluded from the result.
    *
    * @param userId Authenticated customer identifier.
    * @param orderId Order identifier.
    * @returns Customer-safe payment history.
+   * @throws NotFoundException When the order does not belong to the customer.
    */
   async getCustomerOrderPayments(userId: number, orderId: number) {
     const order = await this.dataSource
@@ -316,8 +258,6 @@ export class PaymentsService {
           id: transaction.id,
           action: transaction.action,
           status: transaction.status,
-          gatewayReference: transaction.gatewayReference,
-          note: transaction.note,
           createdAt: transaction.createdAt,
         })),
       })),
@@ -333,6 +273,7 @@ export class PaymentsService {
   async getAdminPayments(query: AdminPaymentsQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
+    const search = query.search?.trim();
 
     const queryBuilder = this.dataSource
       .getRepository(Payment)
@@ -361,9 +302,9 @@ export class PaymentsService {
       });
     }
 
-    if (query.search) {
+    if (search) {
       queryBuilder.andWhere('order.orderNumber LIKE :search', {
-        search: `%${query.search}%`,
+        search: `%${search}%`,
       });
     }
 
@@ -382,6 +323,9 @@ export class PaymentsService {
 
   /**
    * Retrieves one payment with its order and complete transaction history.
+   *
+   * This endpoint is restricted to administrators with payments.read.
+   * Gateway responses remain available for administrative investigation.
    *
    * @param paymentId Payment identifier.
    * @returns Administrative payment details.

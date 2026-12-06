@@ -1,4 +1,4 @@
-import { Controller, Get, Param, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Param, ParseIntPipe, Post } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -7,21 +7,27 @@ import {
 } from '@nestjs/swagger';
 
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+
 import { PaymentsService } from './payments.service';
 
 /**
- * Exposes customer-facing payment history operations.
+ * Exposes customer payment operations.
  *
- * Customers can only retrieve payments belonging to their own orders.
+ * @class PaymentsController
  */
 @ApiTags('Payments')
 @ApiBearerAuth()
 @Controller('payments')
 export class PaymentsController {
+  /**
+   * Creates the payments controller.
+   *
+   * @param paymentsService Payment service.
+   */
   constructor(private readonly paymentsService: PaymentsService) {}
 
   /**
-   * Retrieves payment attempts and transaction history for a customer order.
+   * Retrieves payment history for a customer's order.
    *
    * @param userId Authenticated customer identifier.
    * @param orderId Order identifier.
@@ -29,7 +35,7 @@ export class PaymentsController {
    */
   @Get('orders/:orderId')
   @ApiOperation({
-    summary: 'Get payment history for a customer order',
+    summary: 'Get order payments',
   })
   @ApiParam({
     name: 'orderId',
@@ -40,5 +46,30 @@ export class PaymentsController {
     @Param('orderId', ParseIntPipe) orderId: number,
   ) {
     return this.paymentsService.getCustomerOrderPayments(userId, orderId);
+  }
+
+  /**
+   * Processes a simulated test gateway payment for a customer's order.
+   *
+   * The payment amount is calculated by the backend.
+   * The order is confirmed automatically after successful payment.
+   *
+   * @param userId Authenticated customer identifier.
+   * @param orderId Order identifier.
+   * @returns Updated customer-safe payment history.
+   */
+  @Post('orders/:orderId/test')
+  @ApiOperation({
+    summary: 'Process a simulated test gateway payment',
+  })
+  @ApiParam({
+    name: 'orderId',
+    type: Number,
+  })
+  processTestGatewayPayment(
+    @CurrentUser('sub') userId: number,
+    @Param('orderId', ParseIntPipe) orderId: number,
+  ) {
+    return this.paymentsService.processTestGatewayPayment(userId, orderId);
   }
 }

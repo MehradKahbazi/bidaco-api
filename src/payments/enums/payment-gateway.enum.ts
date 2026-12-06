@@ -1,17 +1,13 @@
 /**
- * Payment gateways supported by the application.
+ * Supported payment gateways.
  *
- * Each value identifies a gateway integration that can be used
- * to initialize and verify online payments.
+ * TEST is used only by the initial production preparation flow
+ * while a real payment gateway has not yet been integrated.
+ *
+ * @enum PaymentGateway
  */
 export enum PaymentGateway {
-  /**
-   * ZarinPal payment gateway.
-   */
   ZARINPAL = 'ZARINPAL',
-
-  /**
-   * IDPay payment gateway.
-   */
   IDPAY = 'IDPAY',
+  TEST = 'TEST',
 }

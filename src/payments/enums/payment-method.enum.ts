@@ -1,18 +1,12 @@
 /**
- * Identifies how a payment is processed.
+ * Describes how a payment is processed.
  *
- * Payment method is independent of the payment gateway provider.
+ * MANUAL is retained for compatibility with existing records.
+ * Bulk order payments are handled independently by the Bulk Orders module.
+ *
+ * @enum PaymentMethod
  */
 export enum PaymentMethod {
-  /**
-   * Payment is recorded and reviewed manually by an administrator.
-   *
-   * This method is used for the current test-payment workflow.
-   */
   MANUAL = 'MANUAL',
-
-  /**
-   * Payment is processed through an integrated online payment gateway.
-   */
   GATEWAY = 'GATEWAY',
 }
