@@ -21,14 +21,24 @@ import { PaymentTransaction } from './payment-transaction.entity';
  * Stores the payment method, optional gateway provider, amount,
  * lifecycle status, transaction identifiers, and payment completion time.
  *
- * @remarks
- * A payment can have multiple transaction records. This allows manual
- * reviews and future gateway interactions to be retained as an audit history.
+ * A payment can have multiple transaction records. These records
+ * preserve the history of gateway interactions and administrative actions.
+ *
+ * Financial records are protected from hard deletion through RESTRICT
+ * relations. Soft deletion remains available through AppBaseEntity.
+ *
+ * @class Payment
  */
 @Entity('payments')
 @Index(['order'])
 @Index(['authority'])
-@Check('`amount` > 0')
+@Index('UQ_payments_gateway_authority', ['gateway', 'authority'], {
+  unique: true,
+})
+@Index('UQ_payments_gateway_transaction_id', ['gateway', 'transactionId'], {
+  unique: true,
+})
+@Check('CHK_payments_amount_positive', '`amount` > 0')
 @Check(
   'CHK_payments_method_gateway_consistency',
   "(`payment_method` = 'MANUAL' AND `gateway` IS NULL) OR (`payment_method` = 'GATEWAY' AND `gateway` IS NOT NULL)",
@@ -36,9 +46,11 @@ import { PaymentTransaction } from './payment-transaction.entity';
 export class Payment extends AppBaseEntity {
   /**
    * Order associated with this payment attempt.
+   *
+   * Hard deletion of an order is blocked while payment records exist.
    */
   @ManyToOne(() => Order, (order) => order.payments, {
-    onDelete: 'CASCADE',
+    onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'order_id' })
   order!: Order;
@@ -111,6 +123,9 @@ export class Payment extends AppBaseEntity {
 
   /**
    * Date and time when the payment was successfully completed.
+   *
+   * Remains populated after a refund to preserve the original
+   * successful payment timestamp.
    */
   @Column({
     name: 'paid_at',

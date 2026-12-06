@@ -6,8 +6,13 @@ import { Payment } from './payment.entity';
 /**
  * Stores an individual payment lifecycle event.
  *
- * Records manual payment creation and review actions as well as future
- * payment gateway interactions.
+ * Records payment initialization, verification, gateway responses,
+ * and administrative actions as an auditable history.
+ *
+ * Payment transaction records are protected from hard deletion
+ * while their parent payment exists.
+ *
+ * @class PaymentTransaction
  */
 @Entity('payment_transactions')
 @Index(['payment', 'createdAt'])
@@ -16,9 +21,11 @@ import { Payment } from './payment.entity';
 export class PaymentTransaction extends AppBaseEntity {
   /**
    * Payment attempt associated with this event.
+   *
+   * Hard deletion of a payment is blocked while transaction history exists.
    */
   @ManyToOne(() => Payment, (payment) => payment.transactions, {
-    onDelete: 'CASCADE',
+    onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'payment_id' })
   payment!: Payment;
@@ -26,8 +33,8 @@ export class PaymentTransaction extends AppBaseEntity {
   /**
    * Type of action performed.
    *
-   * Examples include MANUAL_CREATED, MANUAL_APPROVED,
-   * MANUAL_REJECTED, INITIALIZE, and VERIFY.
+   * Examples include INITIALIZE, VERIFY, PAYMENT_SUCCEEDED,
+   * PAYMENT_FAILED, and REFUND.
    */
   @Column({
     length: 80,
@@ -57,6 +64,9 @@ export class PaymentTransaction extends AppBaseEntity {
 
   /**
    * Additional event information or gateway response.
+   *
+   * Sensitive gateway credentials, secrets, and authentication tokens
+   * must never be stored in this field.
    */
   @Column({
     type: 'json',
@@ -79,6 +89,8 @@ export class PaymentTransaction extends AppBaseEntity {
 
   /**
    * Optional administrative note associated with this event.
+   *
+   * This field is internal and must not be exposed in customer responses.
    */
   @Column({
     type: 'text',
