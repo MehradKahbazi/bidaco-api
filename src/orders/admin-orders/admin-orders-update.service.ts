@@ -17,6 +17,9 @@ import { OrdersService } from '../orders.service';
  * Cancellation delegates to OrdersService to reuse its inventory
  * reservation release mechanism.
  *
+ * Administrators cannot directly confirm pending orders.
+ * Order confirmation must happen after a successful online payment.
+ *
  * @class AdminOrdersUpdateService
  */
 @Injectable()
@@ -38,6 +41,8 @@ export class AdminOrdersUpdateService {
    * The order row is locked to prevent concurrent status transitions.
    * Lifecycle timestamps are populated when the corresponding status
    * is reached and are not overwritten if already recorded.
+   *
+   * Pending orders cannot be confirmed through this operation.
    *
    * @param id Order identifier.
    * @param dto Requested target status.
@@ -67,10 +72,6 @@ export class AdminOrdersUpdateService {
       const now = new Date();
 
       order.status = dto.status;
-
-      if (dto.status === OrderStatus.CONFIRMED && !order.confirmedAt) {
-        order.confirmedAt = now;
-      }
 
       if (dto.status === OrderStatus.SHIPPED && !order.shippedAt) {
         order.shippedAt = now;
@@ -106,7 +107,8 @@ export class AdminOrdersUpdateService {
   /**
    * Validates the requested transition against the order lifecycle.
    *
-   * Only the explicitly defined forward transitions are permitted.
+   * Only explicitly defined forward transitions are permitted.
+   * Confirmation is exclusively handled by the successful payment flow.
    * Cancellation is handled separately by the cancel operation.
    *
    * @param currentStatus Current order status.
@@ -118,7 +120,7 @@ export class AdminOrdersUpdateService {
     nextStatus: OrderStatus,
   ): void {
     const allowedTransitions: Record<OrderStatus, OrderStatus[]> = {
-      [OrderStatus.PENDING]: [OrderStatus.CONFIRMED],
+      [OrderStatus.PENDING]: [],
       [OrderStatus.CONFIRMED]: [OrderStatus.PROCESSING],
       [OrderStatus.PROCESSING]: [OrderStatus.PACKED],
       [OrderStatus.PACKED]: [OrderStatus.SHIPPED],
