@@ -30,6 +30,7 @@ import { SeoModule } from './seo/seo.module';
 
 import { User } from './users/entities';
 import { BulkOrderRequestsModule } from './bulk-order-requests/bulk-order-requests.module';
+import { OrdersModule } from './orders/orders.module';
 
 /**
  * Root application module.
@@ -128,7 +129,8 @@ import { BulkOrderRequestsModule } from './bulk-order-requests/bulk-order-reques
      *
      * These modules provide the core functionality required to manage the
      * product catalog, its classification, product characteristics, brands,
-     * physical inventory, customer shopping carts, and bulk order requests.
+     * physical inventory, customer shopping carts, bulk order requests,
+     * and regular customer orders.
      *
      * CategoriesModule:
      * Manages the hierarchical category structure used to organize products.
@@ -156,7 +158,20 @@ import { BulkOrderRequestsModule } from './bulk-order-requests/bulk-order-reques
      * Cart quantities are validated against each variant's minimum order
      * quantity and quantity step. The online purchase limit is exposed
      * separately so customers can choose between an eligible online
-     * purchase and submitting the entire cart as a bulk order request.
+     * purchase and submitting the entire cart item as a bulk order request.
+     *
+     * OrdersModule:
+     * Manages regular online orders created from eligible customer cart items.
+     * Each order stores snapshots of purchased product information, variant
+     * details, prices, and the customer's delivery address.
+     *
+     * Online orders validate product availability and ordering constraints,
+     * allocate available inventory across active warehouses, and reserve
+     * the required stock within a single database transaction.
+     *
+     * Customers can retrieve their order history, view individual order
+     * details, and cancel eligible pending orders.
+     * Inventory reservations are released when an order is canceled.
      *
      * BulkOrderRequestsModule:
      * Manages customer requests for purchasing product quantities that
@@ -192,13 +207,7 @@ import { BulkOrderRequestsModule } from './bulk-order-requests/bulk-order-reques
     ProductsModule,
     InventoryModule,
     CartModule,
-    BulkOrderRequestsModule,
-    AttributesModule,
-    BrandsModule,
-    CategoriesModule,
-    ProductsModule,
-    InventoryModule,
-    CartModule,
+    OrdersModule,
     BulkOrderRequestsModule,
     AttributesModule,
     BrandsModule,

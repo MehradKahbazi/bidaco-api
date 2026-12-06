@@ -1,0 +1,791 @@
+import { randomBytes } from 'node:crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { DataSource, EntityManager, In } from 'typeorm';
+
+import { Address } from '../users/entities/address.entity';
+import { Cart } from '../cart/entities/cart.entity';
+import { CartItem } from '../cart/entities/cart-item.entity';
+import { ProductStatus } from '../products/enums/product-status.enum';
+import { InventoryMovement } from '../inventory/entities/inventory-movement.entity';
+import { InventoryStock } from '../inventory/entities/inventory-stock.entity';
+import { InventoryMovementType } from '../inventory/enums/inventory-movement-type.enum';
+import { Order } from './entities/order.entity';
+import { OrderItem } from './entities/order-item.entity';
+import { OrderShippingAddress } from './entities/order-shipping-address.entity';
+import { OrderStatus } from './enums/order-status.enum';
+import { CreateOrderDto } from './dto/create-order.dto';
+import { GetOrdersQueryDto } from './dto/get-orders-query.dto';
+
+/**
+ * Handles customer order creation and inventory reservation.
+ *
+ * Orders are created exclusively from eligible cart items. Items whose
+ * quantities exceed their variant's online purchase limit remain in the
+ * cart for the separate bulk order request workflow.
+ *
+ * Inventory reservations, order creation, shipping address snapshots,
+ * and cart updates are committed as one database transaction.
+ */
+@Injectable()
+export class OrdersService {
+  constructor(
+    /**
+     * Provides transactional access to order, cart, address,
+     * and inventory repositories.
+     */
+    private readonly dataSource: DataSource,
+  ) {}
+
+  /**
+   * Creates an online order from eligible items in the customer's cart.
+   *
+   * The method validates the address, product availability, ordering rules,
+   * and available inventory before saving the order and reserving stock.
+   *
+   * @param userId - Authenticated customer's identifier.
+   * @param dto - Delivery address and optional order note.
+   * @returns Created order with its items and shipping address snapshot.
+   * @throws NotFoundException If the cart or delivery address is unavailable.
+   * @throws BadRequestException If no eligible online items exist.
+   * @throws ConflictException If inventory is insufficient.
+   *
+   * @remarks
+   * Cart items exceeding their variant's online limit are not deleted.
+   * Their quantities must be submitted separately through bulk ordering.
+   */
+  async createOrder(userId: number, dto: CreateOrderDto): Promise<Order> {
+    return this.dataSource.transaction(async (manager): Promise<Order> => {
+      const cart = await this.lockCustomerCart(manager, userId);
+
+      const cartItems = await this.lockCartItems(manager, cart.id);
+
+      if (cartItems.length === 0) {
+        throw new BadRequestException('Your cart is empty.');
+      }
+
+      const onlineItems = cartItems.filter(
+        (item) => item.quantity <= item.variant.maxOnlineOrderQuantity,
+      );
+
+      if (onlineItems.length === 0) {
+        throw new BadRequestException(
+          'Your cart does not contain any items eligible for online ordering. Please use the bulk order request process.',
+        );
+      }
+
+      const address = await this.findCustomerAddress(
+        manager,
+        userId,
+        dto.addressId,
+      );
+
+      this.validateOnlineItems(onlineItems);
+
+      const allocations = await this.prepareInventoryAllocations(
+        manager,
+        onlineItems,
+      );
+
+      const subtotal = this.calculateSubtotal(onlineItems);
+
+      const orderRepository = manager.getRepository(Order);
+
+      const order: Order = orderRepository.create({
+        orderNumber: this.generateOrderNumber(),
+        user: { id: userId },
+        status: OrderStatus.PENDING,
+        subtotal,
+        shippingAmount: '0',
+        discountAmount: '0',
+        totalAmount: subtotal,
+        note: dto.customerNote ?? null,
+      });
+
+      const savedOrder: Order = await orderRepository.save(order);
+
+      const orderItemRepository = manager.getRepository(OrderItem);
+
+      const orderItems: OrderItem[] = onlineItems.map((cartItem) => {
+        const unitPrice = cartItem.variant.price;
+        const totalPrice = (
+          BigInt(unitPrice) * BigInt(cartItem.quantity)
+        ).toString();
+
+        return orderItemRepository.create({
+          order: savedOrder,
+          productId: cartItem.variant.productId,
+          variantId: cartItem.variant.id,
+          variant: cartItem.variant,
+          productName: cartItem.variant.product.name,
+          sku: cartItem.variant.sku,
+          variantTitle: null,
+          quantity: cartItem.quantity,
+          unitPrice,
+          totalPrice,
+        });
+      });
+
+      const savedItems: OrderItem[] =
+        await orderItemRepository.save(orderItems);
+
+      const shippingAddressRepository =
+        manager.getRepository(OrderShippingAddress);
+
+      const shippingAddress = shippingAddressRepository.create({
+        order: savedOrder,
+        receiverName: address.receiverName,
+        mobile: address.mobile,
+        province: address.province,
+        city: address.city,
+        postalCode: address.postalCode,
+        address: address.address,
+      });
+
+      const savedShippingAddress: OrderShippingAddress =
+        await shippingAddressRepository.save(shippingAddress);
+
+      await this.reserveInventory(manager, savedOrder.id, allocations);
+
+      await manager
+        .getRepository(CartItem)
+        .delete(onlineItems.map((item) => item.id));
+
+      savedOrder.items = savedItems;
+      savedOrder.shippingAddress = savedShippingAddress;
+
+      return savedOrder;
+    });
+  }
+
+  /**
+   * Locks the authenticated customer's cart before processing checkout.
+   *
+   * The lock coordinates order creation with cart operations that also
+   * acquire a write lock on the cart record.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param userId - Authenticated customer's identifier.
+   * @returns Locked customer cart.
+   * @throws NotFoundException If the customer has no cart.
+   */
+  private async lockCustomerCart(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<Cart> {
+    const cart = await manager
+      .getRepository(Cart)
+      .createQueryBuilder('cart')
+      .innerJoin('cart.user', 'user')
+      .where('user.id = :userId', { userId })
+      .setLock('pessimistic_write')
+      .getOne();
+
+    if (!cart) {
+      throw new NotFoundException('Cart not found.');
+    }
+
+    return cart;
+  }
+
+  /**
+   * Loads and locks cart items together with their product variants.
+   *
+   * Product information is loaded to validate publication status and
+   * create immutable order item snapshots.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param cartId - Customer cart identifier.
+   * @returns Locked cart items with variant and product relations.
+   */
+  private async lockCartItems(
+    manager: EntityManager,
+    cartId: number,
+  ): Promise<CartItem[]> {
+    return manager
+      .getRepository(CartItem)
+      .createQueryBuilder('cartItem')
+      .innerJoin('cartItem.cart', 'cart')
+      .innerJoinAndSelect('cartItem.variant', 'variant')
+      .innerJoinAndSelect('variant.product', 'product')
+      .where('cart.id = :cartId', { cartId })
+      .orderBy('cartItem.id', 'ASC')
+      .setLock('pessimistic_write')
+      .getMany();
+  }
+
+  /**
+   * Finds a saved address owned by the authenticated customer.
+   *
+   * The ownership condition prevents customers from using another user's
+   * address identifier during checkout.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param userId - Authenticated customer's identifier.
+   * @param addressId - Requested saved address identifier.
+   * @returns Address used to create the order shipping snapshot.
+   * @throws NotFoundException If the address does not belong to the customer.
+   */
+  private async findCustomerAddress(
+    manager: EntityManager,
+    userId: number,
+    addressId: number,
+  ): Promise<Address> {
+    const address = await manager.getRepository(Address).findOne({
+      where: {
+        id: addressId,
+        user: { id: userId },
+      },
+    });
+
+    if (!address) {
+      throw new NotFoundException('Delivery address not found.');
+    }
+
+    return address;
+  }
+
+  /**
+   * Validates online-eligible cart items against current product rules.
+   *
+   * This validation is repeated during checkout because cart contents
+   * and product settings may have changed since items were added.
+   *
+   * @param items - Cart items eligible for online ordering.
+   * @throws BadRequestException If a product or variant is unavailable.
+   */
+  private validateOnlineItems(items: CartItem[]): void {
+    for (const item of items) {
+      const { variant, quantity } = item;
+
+      if (!variant.active) {
+        throw new BadRequestException(`Variant ${variant.sku} is inactive.`);
+      }
+
+      if (variant.product.status !== ProductStatus.ACTIVE) {
+        throw new BadRequestException(
+          `Product ${variant.product.name} is not available for purchase.`,
+        );
+      }
+
+      if (!Number.isInteger(quantity) || quantity < variant.minOrderQuantity) {
+        throw new BadRequestException(
+          `Invalid order quantity for variant ${variant.sku}.`,
+        );
+      }
+
+      if (
+        (quantity - variant.minOrderQuantity) % variant.orderQuantityStep !==
+        0
+      ) {
+        throw new BadRequestException(
+          `Order quantity for variant ${variant.sku} does not match its required quantity step.`,
+        );
+      }
+
+      if (quantity > variant.maxOnlineOrderQuantity) {
+        throw new BadRequestException(
+          `Variant ${variant.sku} exceeds its online order limit.`,
+        );
+      }
+
+      if (BigInt(variant.price) < 0n) {
+        throw new BadRequestException(
+          `Invalid price for variant ${variant.sku}.`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Calculates deterministic stock allocations for all order items.
+   *
+   * Active warehouses are considered in ascending identifier order.
+   * Every relevant stock row is locked before available quantities
+   * are calculated, preventing concurrent checkouts from overselling.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param items - Validated online order items.
+   * @returns Stock rows and quantities to reserve for each item.
+   * @throws ConflictException If any item has insufficient available stock.
+   */
+  private async prepareInventoryAllocations(
+    manager: EntityManager,
+    items: CartItem[],
+  ): Promise<
+    Array<{
+      stock: InventoryStock;
+      variantId: number;
+      quantity: number;
+    }>
+  > {
+    const variantIds = [...new Set(items.map((item) => item.variant.id))].sort(
+      (a, b) => a - b,
+    );
+
+    const stocks = await manager
+      .getRepository(InventoryStock)
+      .createQueryBuilder('stock')
+      .innerJoinAndSelect('stock.variant', 'variant')
+      .innerJoinAndSelect('stock.warehouse', 'warehouse')
+      .where('stock.variant_id IN (:...variantIds)', {
+        variantIds,
+      })
+      .andWhere('warehouse.active = :active', {
+        active: true,
+      })
+      .orderBy('stock.variant_id', 'ASC')
+      .addOrderBy('warehouse.id', 'ASC')
+      .setLock('pessimistic_write')
+      .getMany();
+
+    const stocksByVariant = new Map<number, InventoryStock[]>();
+
+    for (const stock of stocks) {
+      const variantId = stock.variant.id;
+      const variantStocks = stocksByVariant.get(variantId) ?? [];
+
+      variantStocks.push(stock);
+      stocksByVariant.set(variantId, variantStocks);
+    }
+
+    const allocations: Array<{
+      stock: InventoryStock;
+      variantId: number;
+      quantity: number;
+    }> = [];
+
+    for (const item of items) {
+      let remainingQuantity = item.quantity;
+
+      const variantStocks = stocksByVariant.get(item.variant.id) ?? [];
+
+      for (const stock of variantStocks) {
+        const availableQuantity = stock.quantity - stock.reservedQuantity;
+
+        if (availableQuantity <= 0) {
+          continue;
+        }
+
+        const allocatedQuantity = Math.min(
+          availableQuantity,
+          remainingQuantity,
+        );
+
+        allocations.push({
+          stock,
+          variantId: item.variant.id,
+          quantity: allocatedQuantity,
+        });
+
+        remainingQuantity -= allocatedQuantity;
+
+        if (remainingQuantity === 0) {
+          break;
+        }
+      }
+
+      if (remainingQuantity > 0) {
+        throw new ConflictException(
+          `Insufficient available inventory for variant ${item.variant.sku}.`,
+        );
+      }
+    }
+
+    return allocations;
+  }
+
+  /**
+   * Reserves allocated stock and records inventory movement history.
+   *
+   * Reservation changes only reservedQuantity; physical quantity remains
+   * unchanged until the order is completed or otherwise processed.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param orderId - Created order identifier.
+   * @param allocations - Prepared stock allocations.
+   * @returns Promise resolved after all reservations and movements are saved.
+   */
+  private async reserveInventory(
+    manager: EntityManager,
+    orderId: number,
+    allocations: Array<{
+      stock: InventoryStock;
+      variantId: number;
+      quantity: number;
+    }>,
+  ): Promise<void> {
+    const stockRepository = manager.getRepository(InventoryStock);
+    const movementRepository = manager.getRepository(InventoryMovement);
+
+    const movements: InventoryMovement[] = [];
+
+    for (const allocation of allocations) {
+      const { stock, variantId, quantity } = allocation;
+
+      const beforeQuantity = stock.quantity;
+
+      stock.reservedQuantity += quantity;
+
+      movements.push(
+        movementRepository.create({
+          variantId,
+          variant: { id: variantId } as InventoryStock['variant'],
+          warehouseId: stock.warehouse.id,
+          warehouse: stock.warehouse,
+          type: InventoryMovementType.RESERVE,
+          quantity,
+          beforeQuantity,
+          afterQuantity: stock.quantity,
+          referenceType: 'ORDER',
+          referenceId: orderId,
+          reason: 'Inventory reserved for customer order.',
+        }),
+      );
+    }
+
+    await stockRepository.save([
+      ...new Set(allocations.map((allocation) => allocation.stock)),
+    ]);
+
+    if (movements.length > 0) {
+      await movementRepository.save(movements);
+    }
+  }
+
+  /**
+   * Calculates the exact order subtotal using integer arithmetic.
+   *
+   * BigInt prevents precision loss when handling decimal database prices
+   * that may exceed JavaScript's safe integer range.
+   *
+   * @param items - Online order items.
+   * @returns Subtotal represented as a decimal integer string.
+   */
+  private calculateSubtotal(items: CartItem[]): string {
+    const subtotal = items.reduce((total, item) => {
+      const lineTotal = BigInt(item.variant.price) * BigInt(item.quantity);
+
+      return total + lineTotal;
+    }, 0n);
+
+    return subtotal.toString();
+  }
+
+  /**
+   * Generates a unique-looking human-readable order number.
+   *
+   * The database unique constraint remains the final protection against
+   * an exceptionally unlikely collision.
+   *
+   * @returns Generated order number.
+   */
+  private generateOrderNumber(): string {
+    const timestamp = Date.now().toString(36).toUpperCase();
+    const random = randomBytes(4).toString('hex').toUpperCase();
+
+    return `ORD-${timestamp}-${random}`;
+  }
+
+  /**
+   * Cancels a pending order and releases its reserved inventory.
+   *
+   * @param userId - Authenticated customer's identifier.
+   * @param orderId - Identifier of the order to cancel.
+   * @returns The canceled order.
+   * @throws NotFoundException If the order does not belong to the customer.
+   * @throws ConflictException If the order cannot be canceled in its current state.
+   *
+   * @remarks
+   * The order row is locked during the transaction to prevent concurrent
+   * cancellation and duplicate inventory release operations.
+   * Paid orders must follow the payment and refund workflow.
+   */
+  async cancelOrder(userId: number, orderId: number): Promise<Order> {
+    return this.dataSource.transaction(async (manager): Promise<Order> => {
+      const order = await manager
+        .getRepository(Order)
+        .createQueryBuilder('order')
+        .innerJoin('order.user', 'user')
+        .where('order.id = :orderId', { orderId })
+        .andWhere('user.id = :userId', { userId })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!order) {
+        throw new NotFoundException('Order not found.');
+      }
+
+      if (order.status !== OrderStatus.PENDING) {
+        throw new ConflictException(
+          'Only pending orders can be canceled through this operation.',
+        );
+      }
+
+      await this.releaseReservedInventory(manager, order.id);
+
+      order.status = OrderStatus.CANCELED;
+      order.canceledAt = new Date();
+
+      return manager.getRepository(Order).save(order);
+    });
+  }
+
+  /**
+   * Cancels a pending order through an administrative operation.
+   *
+   * The order row is locked before checking its status. Reserved inventory
+   * is released inside the same transaction, ensuring that cancellation
+   * and inventory updates either both succeed or both roll back.
+   *
+   * @param orderId Order identifier.
+   * @returns The canceled order.
+   * @throws NotFoundException When the order does not exist.
+   * @throws ConflictException When the order is not pending.
+   */
+  async cancelOrderByAdmin(orderId: number): Promise<Order> {
+    return this.dataSource.transaction(async (manager) => {
+      const orderRepository = manager.getRepository(Order);
+
+      const order = await orderRepository
+        .createQueryBuilder('order')
+        .where('order.id = :orderId', { orderId })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!order) {
+        throw new NotFoundException('Order was not found.');
+      }
+
+      if (order.status !== OrderStatus.PENDING) {
+        throw new ConflictException('Only pending orders can be canceled.');
+      }
+
+      await this.releaseReservedInventory(manager, order.id);
+
+      order.status = OrderStatus.CANCELED;
+      order.canceledAt = new Date();
+
+      return orderRepository.save(order);
+    });
+  }
+
+  /**
+   * Releases all outstanding inventory reservations belonging to an order.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param orderId - Identifier of the order whose reservations are released.
+   * @returns Resolves after all stock updates and release movements are saved.
+   * @throws ConflictException If recorded reservations exceed reserved stock.
+   *
+   * @remarks
+   * Net reservations are calculated from RESERVE minus RELEASE movements
+   * grouped by variant and warehouse. Physical stock quantities remain unchanged.
+   * All updates are performed inside the caller's transaction.
+   */
+  private async releaseReservedInventory(
+    manager: EntityManager,
+    orderId: number,
+  ): Promise<void> {
+    const movementRepository = manager.getRepository(InventoryMovement);
+
+    const movements = await movementRepository.find({
+      where: {
+        referenceType: 'ORDER',
+        referenceId: orderId,
+        type: In([
+          InventoryMovementType.RESERVE,
+          InventoryMovementType.RELEASE,
+        ]),
+      },
+      order: {
+        id: 'ASC',
+      },
+    });
+
+    const reservationBalances = new Map<
+      string,
+      {
+        variantId: number;
+        warehouseId: number;
+        quantity: number;
+      }
+    >();
+
+    for (const movement of movements) {
+      const key = `${movement.variantId}:${movement.warehouseId}`;
+      const current = reservationBalances.get(key);
+
+      const quantity =
+        movement.type === InventoryMovementType.RESERVE
+          ? movement.quantity
+          : -movement.quantity;
+
+      if (current) {
+        current.quantity += quantity;
+      } else {
+        reservationBalances.set(key, {
+          variantId: movement.variantId,
+          warehouseId: movement.warehouseId,
+          quantity,
+        });
+      }
+    }
+
+    const outstandingReservations = Array.from(
+      reservationBalances.values(),
+    ).filter((reservation) => reservation.quantity > 0);
+
+    if (outstandingReservations.length === 0) {
+      return;
+    }
+
+    const stockRepository = manager.getRepository(InventoryStock);
+    const stockQuery = stockRepository
+      .createQueryBuilder('stock')
+      .innerJoinAndSelect('stock.variant', 'variant')
+      .innerJoinAndSelect('stock.warehouse', 'warehouse')
+      .setLock('pessimistic_write');
+
+    outstandingReservations.forEach((reservation, index) => {
+      const condition = `(variant.id = :variantId${index} AND warehouse.id = :warehouseId${index})`;
+
+      const parameters = {
+        [`variantId${index}`]: reservation.variantId,
+        [`warehouseId${index}`]: reservation.warehouseId,
+      };
+
+      if (index === 0) {
+        stockQuery.where(condition, parameters);
+      } else {
+        stockQuery.orWhere(condition, parameters);
+      }
+    });
+
+    const stocks = await stockQuery.getMany();
+
+    const stockMap = new Map(
+      stocks.map((stock) => [
+        `${stock.variant.id}:${stock.warehouse.id}`,
+        stock,
+      ]),
+    );
+
+    const movementsToSave: InventoryMovement[] = [];
+
+    for (const reservation of outstandingReservations) {
+      const key = `${reservation.variantId}:${reservation.warehouseId}`;
+      const stock = stockMap.get(key);
+
+      if (!stock) {
+        throw new ConflictException(
+          `Inventory stock not found for variant ${reservation.variantId} and warehouse ${reservation.warehouseId}.`,
+        );
+      }
+
+      if (stock.reservedQuantity < reservation.quantity) {
+        throw new ConflictException(
+          `Reserved inventory is insufficient for variant ${reservation.variantId}.`,
+        );
+      }
+
+      stock.reservedQuantity -= reservation.quantity;
+
+      movementsToSave.push(
+        movementRepository.create({
+          variantId: reservation.variantId,
+          warehouseId: reservation.warehouseId,
+          type: InventoryMovementType.RELEASE,
+          quantity: reservation.quantity,
+          beforeQuantity: stock.quantity,
+          afterQuantity: stock.quantity,
+          referenceType: 'ORDER',
+          referenceId: orderId,
+          reason: `Inventory reservation released for order ${orderId}`,
+        }),
+      );
+    }
+
+    await stockRepository.save(stocks);
+    await movementRepository.save(movementsToSave);
+  }
+
+  /**
+   * Retrieves the authenticated customer's order history.
+   *
+   * @param userId - Authenticated customer's identifier.
+   * @param query - Pagination and optional status filters.
+   * @returns Paginated orders and pagination metadata.
+   *
+   * @remarks
+   * Results are ordered by creation date, newest first.
+   * Only orders belonging to the authenticated customer are returned.
+   */
+  async getCustomerOrders(userId: number, query: GetOrdersQueryDto) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 10;
+
+    const queryBuilder = this.dataSource
+      .getRepository(Order)
+      .createQueryBuilder('order')
+      .innerJoin('order.user', 'user')
+      .leftJoinAndSelect('order.items', 'item')
+      .where('user.id = :userId', { userId })
+      .orderBy('order.createdAt', 'DESC')
+      .addOrderBy('order.id', 'DESC')
+      .skip((page - 1) * limit)
+      .take(limit);
+
+    if (query.status) {
+      queryBuilder.andWhere('order.status = :status', {
+        status: query.status,
+      });
+    }
+
+    const [orders, total] = await queryBuilder.getManyAndCount();
+
+    return {
+      data: orders,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  /**
+   * Retrieves a customer's order with its item and delivery snapshots.
+   *
+   * @param userId - Authenticated customer's identifier.
+   * @param orderId - Identifier of the requested order.
+   * @returns Order including its items and shipping address.
+   * @throws NotFoundException If the order does not belong to the customer.
+   *
+   * @remarks
+   * Ownership is checked directly in the database query to prevent
+   * customers from accessing other customers' orders.
+   */
+  async getCustomerOrderById(userId: number, orderId: number): Promise<Order> {
+    const order = await this.dataSource
+      .getRepository(Order)
+      .createQueryBuilder('order')
+      .innerJoin('order.user', 'user')
+      .leftJoinAndSelect('order.items', 'item')
+      .leftJoinAndSelect('order.shippingAddress', 'shippingAddress')
+      .where('order.id = :orderId', { orderId })
+      .andWhere('user.id = :userId', { userId })
+      .getOne();
+
+    if (!order) {
+      throw new NotFoundException('Order not found.');
+    }
+
+    return order;
+  }
+}
