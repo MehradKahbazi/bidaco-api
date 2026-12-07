@@ -29,6 +29,9 @@ import { OrderShippingAddress } from './order-shipping-address.entity';
  */
 @Entity('orders')
 @Index(['orderNumber'], { unique: true })
+@Index('UQ_orders_user_idempotency_key', ['user', 'idempotencyKey'], {
+  unique: true,
+})
 @Index(['user', 'createdAt'])
 @Index(['status', 'createdAt'])
 @Check('`subtotal` >= 0')
@@ -65,6 +68,36 @@ export class Order extends AppBaseEntity {
     length: 80,
   })
   orderNumber!: string;
+
+  /**
+   * Client-generated key that uniquely identifies this checkout attempt.
+   *
+   * @remarks
+   * Nullable only to preserve compatibility with orders created before
+   * checkout idempotency was introduced. New customer orders must provide it.
+   */
+  @Column({
+    name: 'idempotency_key',
+    type: 'varchar',
+    length: 36,
+    nullable: true,
+  })
+  idempotencyKey!: string | null;
+
+  /**
+   * SHA-256 fingerprint of the immutable checkout request fields.
+   *
+   * @remarks
+   * The fingerprint prevents a client from reusing one idempotency key
+   * with a different address or customer note.
+   */
+  @Column({
+    name: 'idempotency_payload_hash',
+    type: 'char',
+    length: 64,
+    nullable: true,
+  })
+  idempotencyPayloadHash!: string | null;
 
   /**
    * Current lifecycle status of the order.

@@ -6,6 +6,8 @@ import {
   MaxLength,
   Min,
   MinLength,
+  IsUUID,
+  Matches,
 } from 'class-validator';
 
 /**
@@ -28,6 +30,23 @@ function trimString(value: unknown): unknown {
  * @see Order
  */
 export class CreateOrderDto {
+  /**
+   * Client-generated UUID identifying one logical checkout attempt.
+   */
+  @IsUUID('4')
+  idempotencyKey: string;
+
+  /**
+   * SHA-256 fingerprint of the online-eligible cart lines.
+   *
+   * @remarks
+   * The backend recalculates this fingerprint from the locked cart and
+   * rejects the checkout if the cart changed after the client snapshot.
+   */
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/i)
+  cartFingerprint: string;
+
   /**
    * Identifier of the customer's saved delivery address.
    *

@@ -1,13 +1,15 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { DataSource, Repository } from 'typeorm';
 
 import { ProductStatus } from '../products/enums/product-status.enum';
+import { User } from '../users/entities/user.entity';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { Cart } from '../cart/entities/cart.entity';
 import { CartItem } from '../cart/entities/cart-item.entity';
@@ -157,11 +159,58 @@ export class BulkOrderRequestsService {
       );
     }
 
+    const normalizedItems = [...dto.items]
+      .map((item) => ({
+        variantId: item.variantId,
+        quantity: item.quantity,
+      }))
+      .sort((first, second) => first.variantId - second.variantId);
+
+    const payloadHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          items: normalizedItems,
+          customerNote: dto.customerNote?.trim() || null,
+        }),
+      )
+      .digest('hex');
+
     const requestId = await this.dataSource.transaction(async (manager) => {
+      const user = await manager
+        .getRepository(User)
+        .createQueryBuilder('user')
+        .where('user.id = :customerId', { customerId })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!user) {
+        throw new NotFoundException('Customer was not found.');
+      }
+
       const cartRepository = manager.getRepository(Cart);
       const cartItemRepository = manager.getRepository(CartItem);
       const requestRepository = manager.getRepository(BulkOrderRequest);
       const itemRepository = manager.getRepository(BulkOrderRequestItem);
+
+      const existingRequest = await requestRepository.findOne({
+        where: {
+          customer: { id: customerId },
+          idempotencyKey: dto.idempotencyKey,
+        },
+        relations: {
+          items: true,
+        },
+      });
+
+      if (existingRequest) {
+        if (existingRequest.idempotencyPayloadHash !== payloadHash) {
+          throw new ConflictException(
+            'This idempotency key has already been used with a different bulk request payload.',
+          );
+        }
+
+        return existingRequest.id;
+      }
 
       const cart = await cartRepository
         .createQueryBuilder('cart')
@@ -247,6 +296,8 @@ export class BulkOrderRequestsService {
 
       const request = requestRepository.create({
         requestNumber: this.generateRequestNumber(),
+        idempotencyKey: dto.idempotencyKey,
+        idempotencyPayloadHash: payloadHash,
         status: BulkOrderRequestStatus.AWAITING_PAYMENT,
         subtotal: subtotal.toString(),
         customerNote: dto.customerNote?.trim() || null,

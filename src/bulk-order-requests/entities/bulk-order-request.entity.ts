@@ -25,6 +25,11 @@ import { BulkOrderRequestPaymentEvidence } from './bulk-order-request-payment-ev
 @Index('UQ_bulk_order_requests_request_number', ['requestNumber'], {
   unique: true,
 })
+@Index(
+  'UQ_bulk_order_requests_customer_idempotency_key',
+  ['customer', 'idempotencyKey'],
+  { unique: true },
+)
 @Index('IDX_bulk_order_requests_customer_created_at', ['customer', 'createdAt'])
 @Index('IDX_bulk_order_requests_status_created_at', ['status', 'createdAt'])
 @Check('CHK_bulk_order_requests_subtotal_non_negative', '`subtotal` >= 0')
@@ -38,6 +43,35 @@ export class BulkOrderRequest extends AppBaseEntity {
     length: 80,
   })
   requestNumber: string;
+
+  /**
+   * Client-generated key that uniquely identifies this checkout attempt.
+   *
+   * @remarks
+   * Nullable only for requests created before checkout idempotency was added.
+   * New customer requests must provide this key.
+   */
+  @Column({
+    name: 'idempotency_key',
+    type: 'varchar',
+    length: 36,
+    nullable: true,
+  })
+  idempotencyKey: string | null;
+
+  /**
+   * SHA-256 fingerprint of the submitted variants, quantities, and note.
+   *
+   * @remarks
+   * Prevents reusing one idempotency key for a different bulk request payload.
+   */
+  @Column({
+    name: 'idempotency_payload_hash',
+    type: 'char',
+    length: 64,
+    nullable: true,
+  })
+  idempotencyPayloadHash: string | null;
 
   /**
    * Current lifecycle status of the bulk request.

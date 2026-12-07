@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -8,6 +8,7 @@ import {
 import { DataSource, EntityManager, In } from 'typeorm';
 
 import { Address } from '../users/entities/address.entity';
+import { User } from '../users/entities/user.entity';
 import { Cart } from '../cart/entities/cart.entity';
 import { CartItem } from '../cart/entities/cart-item.entity';
 import { ProductStatus } from '../products/enums/product-status.enum';
@@ -93,16 +94,62 @@ export class OrdersService {
    * @returns Created order with its items and shipping address snapshot.
    * @throws NotFoundException If the cart or delivery address is unavailable.
    * @throws BadRequestException If no eligible online items exist.
-   * @throws ConflictException If inventory is insufficient.
+   * @throws ConflictException If inventory is insufficient or the
+   * idempotency key is reused with a different payload.
    *
    * @remarks
    * Cart items exceeding their variant's online limit are not deleted.
    * Their quantities must be submitted separately through bulk ordering.
+   *
+   * A user-level write lock serializes checkout creation for the same
+   * customer. The idempotency key then makes retries safe when a previous
+   * request committed but its HTTP response was not received by the client.
    */
   async createOrder(userId: number, dto: CreateOrderDto): Promise<Order> {
-    return this.dataSource.transaction(async (manager): Promise<Order> => {
-      const cart = await this.lockCustomerCart(manager, userId);
+    const payloadHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          addressId: dto.addressId,
+          customerNote: dto.customerNote?.trim() || null,
+          cartFingerprint: dto.cartFingerprint.toLowerCase(),
+        }),
+      )
+      .digest('hex');
 
+    return this.dataSource.transaction(async (manager): Promise<Order> => {
+      const user = await manager
+        .getRepository(User)
+        .createQueryBuilder('user')
+        .where('user.id = :userId', { userId })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!user) {
+        throw new NotFoundException('Customer was not found.');
+      }
+
+      const existingOrder = await manager.getRepository(Order).findOne({
+        where: {
+          user: { id: userId },
+          idempotencyKey: dto.idempotencyKey,
+        },
+        relations: {
+          items: true,
+          shippingAddress: true,
+        },
+      });
+
+      if (existingOrder) {
+        if (existingOrder.idempotencyPayloadHash !== payloadHash) {
+          throw new ConflictException(
+            'This idempotency key has already been used with a different order payload.',
+          );
+        }
+
+        return existingOrder;
+      }
+
+      const cart = await this.lockCustomerCart(manager, userId);
       const cartItems = await this.lockCartItems(manager, cart.id);
 
       if (cartItems.length === 0) {
@@ -116,6 +163,14 @@ export class OrdersService {
       if (onlineItems.length === 0) {
         throw new BadRequestException(
           'Your cart does not contain any items eligible for online ordering. Please use the bulk order request process.',
+        );
+      }
+
+      const actualCartFingerprint = this.createCartFingerprint(onlineItems);
+
+      if (actualCartFingerprint !== dto.cartFingerprint.toLowerCase()) {
+        throw new ConflictException(
+          'Your cart has changed since checkout started. Please refresh your cart and try again.',
         );
       }
 
@@ -133,11 +188,12 @@ export class OrdersService {
       );
 
       const subtotal = this.calculateSubtotal(onlineItems);
-
       const orderRepository = manager.getRepository(Order);
 
       const order: Order = orderRepository.create({
         orderNumber: this.generateOrderNumber(),
+        idempotencyKey: dto.idempotencyKey,
+        idempotencyPayloadHash: payloadHash,
         user: { id: userId },
         status: OrderStatus.PENDING,
         subtotal,
@@ -148,7 +204,6 @@ export class OrdersService {
       });
 
       const savedOrder: Order = await orderRepository.save(order);
-
       const orderItemRepository = manager.getRepository(OrderItem);
 
       const orderItems: OrderItem[] = onlineItems.map((cartItem) => {
@@ -201,6 +256,29 @@ export class OrdersService {
 
       return savedOrder;
     });
+  }
+
+  /**
+   * Creates a stable SHA-256 fingerprint for the online-eligible cart lines.
+   *
+   * @param items - Locked online-eligible cart items.
+   * @returns Lowercase hexadecimal SHA-256 fingerprint.
+   *
+   * @remarks
+   * Cart lines are sorted by variant identifier so the fingerprint does not
+   * depend on the order in which the database returns them.
+   */
+  private createCartFingerprint(items: CartItem[]): string {
+    const normalizedItems = items
+      .map((item) => ({
+        variantId: item.variant.id,
+        quantity: item.quantity,
+      }))
+      .sort((first, second) => first.variantId - second.variantId);
+
+    return createHash('sha256')
+      .update(JSON.stringify(normalizedItems))
+      .digest('hex');
   }
 
   /**
@@ -402,7 +480,6 @@ export class OrdersService {
 
     for (const item of items) {
       let remainingQuantity = item.quantity;
-
       const variantStocks = stocksByVariant.get(item.variant.id) ?? [];
 
       for (const stock of variantStocks) {
@@ -467,7 +544,6 @@ export class OrdersService {
 
     for (const allocation of allocations) {
       const { stock, variantId, quantity } = allocation;
-
       const beforeQuantity = stock.quantity;
 
       stock.reservedQuantity += quantity;
