@@ -4,22 +4,26 @@ import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { Order } from './order.entity';
 
 /**
- * Stores the immutable delivery address snapshot for an order.
+ * Stores an immutable snapshot of the delivery address associated with an order.
  *
  * @remarks
- * Address information is copied from the customer's selected address
- * when the order is created. Later changes to the customer's address
- * must not modify this historical delivery information.
+ * The address data is copied from the customer's selected address when the
+ * order is created. This ensures that subsequent changes to the customer's
+ * saved addresses do not affect historical order information.
+ *
+ * Each order can have exactly one associated shipping address.
  */
 @Entity('order_shipping_addresses')
 export class OrderShippingAddress extends AppBaseEntity {
   /**
-   * Order associated with this delivery address.
+   * Order associated with this shipping address.
    *
    * @remarks
-   * This is the owning side of the One-to-One relation.
-   * The order_id column is unique because only one shipping address
-   * can be associated with an order.
+   * This is the owning side of the One-to-One relationship.
+   * The `order_id` column is unique, ensuring that an order cannot have
+   * multiple shipping address records.
+   *
+   * Deleting the associated order also deletes this record.
    */
   @OneToOne(() => Order, (order) => order.shippingAddress, {
     nullable: false,
@@ -29,7 +33,7 @@ export class OrderShippingAddress extends AppBaseEntity {
   order!: Order;
 
   /**
-   * Recipient's full name captured at order creation.
+   * Recipient's full name captured when the order is created.
    */
   @Column({
     name: 'receiver_name',
@@ -39,7 +43,7 @@ export class OrderShippingAddress extends AppBaseEntity {
   receiverName!: string;
 
   /**
-   * Recipient's contact mobile number captured for delivery.
+   * Recipient's mobile number captured for delivery.
    */
   @Column({
     type: 'varchar',
@@ -48,7 +52,7 @@ export class OrderShippingAddress extends AppBaseEntity {
   mobile!: string;
 
   /**
-   * Province name of the delivery address.
+   * Province name of the delivery destination.
    */
   @Column({
     type: 'varchar',
@@ -57,7 +61,7 @@ export class OrderShippingAddress extends AppBaseEntity {
   province!: string;
 
   /**
-   * City name of the delivery address.
+   * City name of the delivery destination.
    */
   @Column({
     type: 'varchar',
@@ -76,7 +80,7 @@ export class OrderShippingAddress extends AppBaseEntity {
   postalCode!: string;
 
   /**
-   * Complete street address and additional delivery details.
+   * Complete street address and additional delivery instructions.
    */
   @Column({
     type: 'text',

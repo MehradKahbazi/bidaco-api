@@ -1,16 +1,18 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
+
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { User } from './user.entity';
 
 /**
  * Represents a saved delivery address belonging to a user.
  *
- * Addresses can be selected when creating an order and their values
- * are copied into the order shipping address snapshot.
- *
  * @remarks
- * A user can have multiple saved addresses. The `isDefault` field
- * indicates the user's preferred address.
+ * A user can have multiple saved delivery addresses.
+ * The `isDefault` property identifies the user's preferred address.
+ *
+ * Address information is copied into an order's shipping address snapshot
+ * when an order is created. This preserves historical delivery information
+ * even if the original address is modified or deleted later.
  */
 @Entity('addresses')
 @Index(['user'])
@@ -22,17 +24,22 @@ export class Address extends AppBaseEntity {
    * @remarks
    * Deleting the user also deletes their saved addresses.
    */
-  @ManyToOne(() => User, (u) => u.addresses, {
+  @ManyToOne(() => User, (user) => user.addresses, {
     onDelete: 'CASCADE',
   })
-  @JoinColumn({ name: 'user_id' })
+  @JoinColumn({
+    name: 'user_id',
+  })
   user: User;
 
   /**
    * Optional user-defined title for identifying the address.
    *
    * @example
-   * خانه، محل کار
+   * خانه
+   *
+   * @example
+   * محل کار
    */
   @Column({
     type: 'varchar',
@@ -42,7 +49,7 @@ export class Address extends AppBaseEntity {
   title: string | null;
 
   /**
-   * Name of the person receiving the delivery.
+   * Full name of the person receiving the delivery.
    */
   @Column({
     name: 'receiver_name',
@@ -59,7 +66,7 @@ export class Address extends AppBaseEntity {
   mobile: string;
 
   /**
-   * Province where the address is located.
+   * Province where the delivery address is located.
    */
   @Column({
     length: 100,
@@ -67,7 +74,7 @@ export class Address extends AppBaseEntity {
   province: string;
 
   /**
-   * City where the address is located.
+   * City where the delivery address is located.
    */
   @Column({
     length: 100,
@@ -84,7 +91,7 @@ export class Address extends AppBaseEntity {
   postalCode: string;
 
   /**
-   * Full delivery address.
+   * Full street address and additional delivery details.
    */
   @Column({
     type: 'text',

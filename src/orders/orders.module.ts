@@ -10,6 +10,9 @@ import { ProductVariant } from '../products/entities/product-variant.entity';
 import { InventoryStock } from '../inventory/entities/inventory-stock.entity';
 import { InventoryMovement } from '../inventory/entities/inventory-movement.entity';
 import { Warehouse } from '../inventory/entities/warehouse.entity';
+import { ShippingMethod } from '../shipping/entities/shipping-method.entity';
+import { OrderShipment } from '../shipping/entities/order-shipment.entity';
+
 import { Order } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
 import { OrderShippingAddress } from './entities/order-shipping-address.entity';
@@ -23,8 +26,11 @@ import { AdminOrdersUpdateService } from './admin-orders/admin-orders-update.ser
 /**
  * Registers order creation and inventory reservation dependencies.
  *
+ * @remarks
  * The module provides customer-facing order endpoints and makes
  * OrdersService available to other application modules when needed.
+ * Shipping entities are registered here because online order creation
+ * creates its shipment record within the same database transaction.
  */
 @Module({
   imports: [
@@ -38,6 +44,8 @@ import { AdminOrdersUpdateService } from './admin-orders/admin-orders-update.ser
       InventoryStock,
       InventoryMovement,
       Warehouse,
+      ShippingMethod,
+      OrderShipment,
       Order,
       OrderItem,
       OrderShippingAddress,

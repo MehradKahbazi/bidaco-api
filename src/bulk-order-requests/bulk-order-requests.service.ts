@@ -21,6 +21,7 @@ import { BulkOrderRequestPaymentEvidence } from './entities/bulk-order-request-p
 import { BulkOrderRequestStatus } from './enums/bulk-order-request-status.enum';
 import { PaymentEvidenceSource } from './enums/payment-evidence-source.enum';
 import { PaymentEvidenceStatus } from './enums/payment-evidence-status.enum';
+import { CheckoutPurchaseMode } from '../common/enums/checkout-purchase-mode.enum';
 
 /**
  * Customer-safe representation of a bulk order request.
@@ -127,17 +128,21 @@ export class BulkOrderRequestsService {
    * shopping cart.
    *
    * @param customerId ID of the customer creating the request.
-   * @param dto Requested variant IDs, quantities, and optional note.
+   * @param dto Requested variant IDs, quantities, purchase mode, and optional note.
    * @returns The created request with its items.
-   * @throws BadRequestException If the payload or cart quantities are invalid.
+   * @throws BadRequestException If the payload, purchase mode, or cart quantities are invalid.
    * @throws NotFoundException If the customer cart does not exist.
+   * @throws ConflictException If the idempotency key is reused with another payload.
    *
    * @remarks
    * The customer's cart and its items are locked before validation.
    * Every submitted variant must exist in the customer's cart.
    * Submitted quantities must exactly match the current cart quantities.
-   * Every submitted quantity must exceed its variant's online order limit.
-   * Only successfully submitted cart items are removed.
+   *
+   * SPLIT mode accepts only items exceeding their online order limits.
+   * ALL_BULK mode accepts every cart item, but requires at least one item
+   * to exceed its online order limit.
+   *
    * Request creation and cart item removal are atomic.
    * No inventory is reserved for bulk order requests.
    */
@@ -150,6 +155,8 @@ export class BulkOrderRequestsService {
         'At least one product variant is required.',
       );
     }
+
+    const purchaseMode = dto.purchaseMode ?? CheckoutPurchaseMode.SPLIT;
 
     const variantIds = dto.items.map((item) => item.variantId);
 
@@ -166,9 +173,14 @@ export class BulkOrderRequestsService {
       }))
       .sort((first, second) => first.variantId - second.variantId);
 
+    /**
+     * Purchase mode is part of the idempotency payload.
+     * The same key cannot be reused for a different checkout strategy.
+     */
     const payloadHash = createHash('sha256')
       .update(
         JSON.stringify({
+          purchaseMode,
           items: normalizedItems,
           customerNote: dto.customerNote?.trim() || null,
         }),
@@ -192,6 +204,11 @@ export class BulkOrderRequestsService {
       const requestRepository = manager.getRepository(BulkOrderRequest);
       const itemRepository = manager.getRepository(BulkOrderRequestItem);
 
+      /**
+       * Return the original request when this is an exact retry.
+       * This check must happen before cart validation because a successful
+       * previous request has already removed its submitted cart items.
+       */
       const existingRequest = await requestRepository.findOne({
         where: {
           customer: { id: customerId },
@@ -233,9 +250,44 @@ export class BulkOrderRequestsService {
         .setLock('pessimistic_write')
         .getMany();
 
+      if (cartItems.length === 0) {
+        throw new BadRequestException('Your cart is empty.');
+      }
+
       const cartItemsByVariantId = new Map(
         cartItems.map((cartItem) => [cartItem.variant.id, cartItem]),
       );
+
+      /**
+       * ALL_BULK is only available when at least one cart line exceeds
+       * its configured online purchase limit.
+       */
+      const hasBulkEligibleItems = cartItems.some(
+        (cartItem) =>
+          cartItem.quantity > cartItem.variant.maxOnlineOrderQuantity,
+      );
+
+      if (
+        purchaseMode === CheckoutPurchaseMode.ALL_BULK &&
+        !hasBulkEligibleItems
+      ) {
+        throw new BadRequestException(
+          'All-bulk checkout is available only when your cart contains at least one item exceeding its online order limit.',
+        );
+      }
+
+      /**
+       * ALL_BULK must include every cart item.
+       * Exact variant and quantity matching is validated below as well.
+       */
+      if (
+        purchaseMode === CheckoutPurchaseMode.ALL_BULK &&
+        dto.items.length !== cartItems.length
+      ) {
+        throw new BadRequestException(
+          'All cart items must be included in an all-bulk request.',
+        );
+      }
 
       const requestItems: Partial<BulkOrderRequestItem>[] = [];
       const consumedCartItemIds: number[] = [];
@@ -268,7 +320,15 @@ export class BulkOrderRequestsService {
 
         this.validateQuantity(variant, requestedItem.quantity);
 
-        if (requestedItem.quantity <= variant.maxOnlineOrderQuantity) {
+        /**
+         * Preserve the original bulk rule in SPLIT mode.
+         * ALL_BULK deliberately allows quantities at or below the online
+         * limit because the customer explicitly selected bulk processing.
+         */
+        if (
+          purchaseMode === CheckoutPurchaseMode.SPLIT &&
+          requestedItem.quantity <= variant.maxOnlineOrderQuantity
+        ) {
           throw new BadRequestException(
             `Quantity for ${variant.sku} must exceed its online order limit of ${variant.maxOnlineOrderQuantity}.`,
           );
@@ -307,6 +367,11 @@ export class BulkOrderRequestsService {
 
       const savedRequest = await requestRepository.save(request);
 
+      /**
+       * In ALL_BULK mode, all cart items have been validated and are
+       * included in this deletion. In SPLIT mode, only submitted bulk
+       * items are removed; online-eligible items remain in the cart.
+       */
       await cartItemRepository.delete(consumedCartItemIds);
 
       return savedRequest.id;

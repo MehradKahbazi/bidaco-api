@@ -21,6 +21,10 @@ import { OrderShippingAddress } from './entities/order-shipping-address.entity';
 import { OrderStatus } from './enums/order-status.enum';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { GetOrdersQueryDto } from './dto/get-orders-query.dto';
+import { ShippingMethod } from '../shipping/entities/shipping-method.entity';
+import { ShipmentStatus } from '../shipping/enums/shipment-status.enum';
+import { OrderShipment } from '../shipping/entities/order-shipment.entity';
+import { CheckoutPurchaseMode } from '../common/enums/checkout-purchase-mode.enum';
 
 /**
  * Handles customer order creation and inventory reservation.
@@ -86,30 +90,43 @@ export class OrdersService {
   /**
    * Creates an online order from eligible items in the customer's cart.
    *
-   * The method validates the address, product availability, ordering rules,
-   * and available inventory before saving the order and reserving stock.
-   *
    * @param userId - Authenticated customer's identifier.
-   * @param dto - Delivery address and optional order note.
-   * @returns Created order with its items and shipping address snapshot.
-   * @throws NotFoundException If the cart or delivery address is unavailable.
-   * @throws BadRequestException If no eligible online items exist.
-   * @throws ConflictException If inventory is insufficient or the
-   * idempotency key is reused with a different payload.
+   * @param dto - Address, shipping method, purchase mode, idempotency data,
+   * and optional note.
+   * @returns Created order with items, address snapshot, and shipment.
+   * @throws NotFoundException If the customer or delivery address is unavailable.
+   * @throws BadRequestException If the cart, shipping method, or order is invalid.
+   * @throws ConflictException If the idempotency payload or cart has changed.
    *
    * @remarks
-   * Cart items exceeding their variant's online limit are not deleted.
-   * Their quantities must be submitted separately through bulk ordering.
+   * Only SPLIT mode can create an online order.
+   * ALL_BULK must be processed through the bulk order request workflow.
    *
-   * A user-level write lock serializes checkout creation for the same
-   * customer. The idempotency key then makes retries safe when a previous
-   * request committed but its HTTP response was not received by the client.
+   * Order creation, shipment creation, inventory reservation, and cart updates
+   * are committed as one database transaction.
+   *
+   * In SPLIT mode, cart items exceeding their variant's online limit remain
+   * in the cart for the separate bulk order request workflow.
    */
   async createOrder(userId: number, dto: CreateOrderDto): Promise<Order> {
+    const purchaseMode = dto.purchaseMode ?? CheckoutPurchaseMode.SPLIT;
+
+    /**
+     * ALL_BULK must never create an online order.
+     * The complete cart is handled by BulkOrderRequestsService.create.
+     */
+    if (purchaseMode === CheckoutPurchaseMode.ALL_BULK) {
+      throw new BadRequestException(
+        'Online order creation is not available in all-bulk checkout mode. Please submit a bulk order request instead.',
+      );
+    }
+
     const payloadHash = createHash('sha256')
       .update(
         JSON.stringify({
+          purchaseMode,
           addressId: dto.addressId,
+          shippingMethodId: dto.shippingMethodId,
           customerNote: dto.customerNote?.trim() || null,
           cartFingerprint: dto.cartFingerprint.toLowerCase(),
         }),
@@ -136,6 +153,9 @@ export class OrdersService {
         relations: {
           items: true,
           shippingAddress: true,
+          shipments: {
+            shippingMethod: true,
+          },
         },
       });
 
@@ -149,6 +169,32 @@ export class OrdersService {
         return existingOrder;
       }
 
+      const shippingMethod = await manager
+        .getRepository(ShippingMethod)
+        .createQueryBuilder('shippingMethod')
+        .where('shippingMethod.id = :shippingMethodId', {
+          shippingMethodId: dto.shippingMethodId,
+        })
+        .andWhere('shippingMethod.active = :active', {
+          active: true,
+        })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!shippingMethod) {
+        throw new BadRequestException(
+          'The selected shipping method is unavailable. Please select another method.',
+        );
+      }
+
+      const shippingAmount = BigInt(shippingMethod.price);
+
+      if (shippingAmount < 0n) {
+        throw new BadRequestException(
+          'The selected shipping method has an invalid price.',
+        );
+      }
+
       const cart = await this.lockCustomerCart(manager, userId);
       const cartItems = await this.lockCartItems(manager, cart.id);
 
@@ -156,6 +202,11 @@ export class OrdersService {
         throw new BadRequestException('Your cart is empty.');
       }
 
+      /**
+       * SPLIT mode preserves the existing checkout behavior:
+       * only items within their online purchase limit become online orders.
+       * Above-limit items remain in the cart for bulk request submission.
+       */
       const onlineItems = cartItems.filter(
         (item) => item.quantity <= item.variant.maxOnlineOrderQuantity,
       );
@@ -188,6 +239,8 @@ export class OrdersService {
       );
 
       const subtotal = this.calculateSubtotal(onlineItems);
+      const totalAmount = (BigInt(subtotal) + shippingAmount).toString();
+
       const orderRepository = manager.getRepository(Order);
 
       const order: Order = orderRepository.create({
@@ -197,13 +250,14 @@ export class OrdersService {
         user: { id: userId },
         status: OrderStatus.PENDING,
         subtotal,
-        shippingAmount: '0',
+        shippingAmount: shippingAmount.toString(),
         discountAmount: '0',
-        totalAmount: subtotal,
+        totalAmount,
         note: dto.customerNote ?? null,
       });
 
       const savedOrder: Order = await orderRepository.save(order);
+
       const orderItemRepository = manager.getRepository(OrderItem);
 
       const orderItems: OrderItem[] = onlineItems.map((cartItem) => {
@@ -245,14 +299,32 @@ export class OrdersService {
       const savedShippingAddress: OrderShippingAddress =
         await shippingAddressRepository.save(shippingAddress);
 
+      const shipmentRepository = manager.getRepository(OrderShipment);
+
+      const shipment = shipmentRepository.create({
+        order: savedOrder,
+        shippingMethod,
+        status: ShipmentStatus.PENDING,
+        trackingNumber: null,
+        shippedAt: null,
+        deliveredAt: null,
+      });
+
+      const savedShipment = await shipmentRepository.save(shipment);
+
       await this.reserveInventory(manager, savedOrder.id, allocations);
 
+      /**
+       * Remove only the items included in the online order.
+       * Above-limit items remain available for the bulk request workflow.
+       */
       await manager
         .getRepository(CartItem)
         .delete(onlineItems.map((item) => item.id));
 
       savedOrder.items = savedItems;
       savedOrder.shippingAddress = savedShippingAddress;
+      savedOrder.shipments = [savedShipment];
 
       return savedOrder;
     });
@@ -895,6 +967,8 @@ export class OrdersService {
       .innerJoin('order.user', 'user')
       .leftJoinAndSelect('order.items', 'item')
       .leftJoinAndSelect('order.shippingAddress', 'shippingAddress')
+      .leftJoinAndSelect('order.shipments', 'shipment')
+      .leftJoinAndSelect('shipment.shippingMethod', 'shippingMethod')
       .where('order.id = :orderId', { orderId })
       .andWhere('user.id = :userId', { userId })
       .getOne();
@@ -904,5 +978,37 @@ export class OrdersService {
     }
 
     return order;
+  }
+
+  /**
+   * Retrieves active shipping methods available for customer checkout.
+   *
+   * @returns Active shipping methods with their current prices.
+   *
+   * @remarks
+   * TypeORM automatically excludes soft-deleted records because the entity
+   * uses DeleteDateColumn. The client receives only the fields required
+   * to display and select a shipping method.
+   */
+  async getActiveShippingMethods(): Promise<
+    Array<{
+      id: number;
+      name: string;
+      price: string;
+    }>
+  > {
+    return this.dataSource.getRepository(ShippingMethod).find({
+      select: {
+        id: true,
+        name: true,
+        price: true,
+      },
+      where: {
+        active: true,
+      },
+      order: {
+        id: 'ASC',
+      },
+    });
   }
 }

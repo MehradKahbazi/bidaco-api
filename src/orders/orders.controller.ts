@@ -25,9 +25,9 @@ import { OrderStatus } from './enums/order-status.enum';
 /**
  * Exposes customer-facing order operations.
  *
- * All routes in this controller operate on the authenticated customer's
- * own data. Customer identity is obtained from the access token rather
- * than accepted from request payloads.
+ * @remarks
+ * Customer identity is obtained from the access token rather than
+ * accepted from request payloads.
  */
 @ApiTags('Orders')
 @ApiBearerAuth()
@@ -41,14 +41,31 @@ export class OrdersController {
   ) {}
 
   /**
+   * Retrieves active shipping methods available during checkout.
+   *
+   * @returns Active shipping methods with their current prices.
+   *
+   * @remarks
+   * Handles GET /orders/shipping-methods.
+   * Deleted and inactive methods are excluded by the service.
+   */
+  @Get('shipping-methods')
+  @ApiOperation({
+    summary: 'Get active shipping methods for checkout',
+  })
+  async getShippingMethods() {
+    return this.ordersService.getActiveShippingMethods();
+  }
+
+  /**
    * Creates an online order from eligible items in the customer's cart.
    *
    * Items exceeding their variant's online purchase limit are excluded
    * and remain in the cart for the bulk order request workflow.
    *
    * @param userId - Authenticated customer's identifier.
-   * @param dto - Delivery address identifier and optional customer note.
-   * @returns Created order with its items and shipping address snapshot.
+   * @param dto - Address, shipping method, and optional order note.
+   * @returns Created order with its items, address, and shipment.
    *
    * @remarks
    * Route: POST /orders

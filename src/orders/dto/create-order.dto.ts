@@ -1,14 +1,17 @@
 import { Transform } from 'class-transformer';
 import {
+  IsEnum,
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
+  Matches,
   MaxLength,
   Min,
   MinLength,
-  IsUUID,
-  Matches,
 } from 'class-validator';
+
+import { CheckoutPurchaseMode } from '../../common/enums/checkout-purchase-mode.enum';
 
 /**
  * Trims string values before validation.
@@ -24,12 +27,19 @@ function trimString(value: unknown): unknown {
  * Defines the payload required to create an online order.
  *
  * @remarks
- * Order items, quantities, and prices are resolved by the backend
- * from the authenticated customer's cart and current database state.
- *
- * @see Order
+ * Order items, quantities, prices, and shipping costs are resolved by
+ * the backend from the authenticated customer's cart and database state.
  */
 export class CreateOrderDto {
+  /**
+   * Checkout distribution mode.
+   *
+   * Online order creation is only valid in SPLIT mode.
+   */
+  @IsOptional()
+  @IsEnum(CheckoutPurchaseMode)
+  purchaseMode?: CheckoutPurchaseMode = CheckoutPurchaseMode.SPLIT;
+
   /**
    * Client-generated UUID identifying one logical checkout attempt.
    */
@@ -41,7 +51,7 @@ export class CreateOrderDto {
    *
    * @remarks
    * The backend recalculates this fingerprint from the locked cart and
-   * rejects the checkout if the cart changed after the client snapshot.
+   * rejects checkout if the cart changed after the client snapshot.
    */
   @IsString()
   @Matches(/^[a-f0-9]{64}$/i)
@@ -55,6 +65,17 @@ export class CreateOrderDto {
   @IsInt()
   @Min(1)
   addressId: number;
+
+  /**
+   * Identifier of the active shipping method selected by the customer.
+   *
+   * @remarks
+   * The backend validates the method and reads its current price.
+   * A shipping price supplied by the client is never accepted.
+   */
+  @IsInt()
+  @Min(1)
+  shippingMethodId: number;
 
   /**
    * Optional note provided by the customer for this order.
