@@ -35,8 +35,8 @@ export class AdminBulkOrderRequestsService {
    * Returns all bulk order requests with their related information.
    *
    * @remarks
-   * Loads customer, request items, payment evidence, submitters,
-   * receipt media, and evidence reviewers.
+   * Loads customer, request items, delivery address, shipping method,
+   * payment evidence, submitters, receipt media, and evidence reviewers.
    * Results are ordered by descending request identifier.
    *
    * @returns All bulk order requests.
@@ -45,6 +45,8 @@ export class AdminBulkOrderRequestsService {
     return this.requestsRepository.find({
       relations: {
         customer: true,
+        address: true,
+        shippingMethod: true,
         items: true,
         paymentEvidences: {
           submittedBy: true,
@@ -71,6 +73,8 @@ export class AdminBulkOrderRequestsService {
       where: { id: requestId },
       relations: {
         customer: true,
+        address: true,
+        shippingMethod: true,
         items: true,
         paymentEvidences: {
           submittedBy: true,
