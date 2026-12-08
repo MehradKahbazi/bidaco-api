@@ -17,6 +17,7 @@ import { OrderShipment } from '../../shipping/entities/order-shipment.entity';
 import { OrderStatus } from '../enums/order-status.enum';
 import { OrderItem } from './order-item.entity';
 import { OrderShippingAddress } from './order-shipping-address.entity';
+import { Address } from '../../users/entities';
 
 /**
  * Represents a customer's order and its complete purchasing lifecycle.
@@ -54,6 +55,36 @@ export class Order extends AppBaseEntity {
   })
   @JoinColumn({ name: 'user_id' })
   user!: User;
+
+  /**
+   * Identifier of the saved customer address selected during checkout.
+   *
+   * @remarks
+   * Kept separately from the immutable shipping address snapshot.
+   * Nullable only for orders created before this relation was introduced.
+   */
+  @Column({
+    name: 'address_id',
+    type: 'int',
+    nullable: true,
+  })
+  addressId!: number | null;
+
+  /**
+   * Saved customer address selected when this order was created.
+   *
+   * The address must belong to the customer who owns this order.
+   * Existing historical orders may not have this relation.
+   */
+  @ManyToOne(() => Address, {
+    nullable: true,
+    onDelete: 'RESTRICT',
+  })
+  @JoinColumn({
+    name: 'address_id',
+    foreignKeyConstraintName: 'FK_orders_address',
+  })
+  address!: Address | null;
 
   /**
    * Unique human-readable order reference.

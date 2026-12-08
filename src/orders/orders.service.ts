@@ -90,8 +90,8 @@ export class OrdersService {
   /**
    * Creates an online order from eligible items in the customer's cart.
    *
-   * @param userId - Authenticated customer's identifier.
-   * @param dto - Address, shipping method, purchase mode, idempotency data,
+   * @param userId Authenticated customer's identifier.
+   * @param dto Address, shipping method, purchase mode, idempotency data,
    * and optional note.
    * @returns Created order with items, address snapshot, and shipment.
    * @throws NotFoundException If the customer or delivery address is unavailable.
@@ -101,6 +101,9 @@ export class OrdersService {
    * @remarks
    * Only SPLIT mode can create an online order.
    * ALL_BULK must be processed through the bulk order request workflow.
+   *
+   * The selected saved address ID is stored on the order record.
+   * An immutable shipping address snapshot is also created.
    *
    * Order creation, shipment creation, inventory reservation, and cart updates
    * are committed as one database transaction.
@@ -145,6 +148,13 @@ export class OrdersService {
         throw new NotFoundException('Customer was not found.');
       }
 
+      /**
+       * Idempotency must be checked before validating the current address,
+       * shipping method, or cart state.
+       *
+       * A successful previous request may already have consumed cart items,
+       * and its shipping method may have been deactivated afterward.
+       */
       const existingOrder = await manager.getRepository(Order).findOne({
         where: {
           user: { id: userId },
@@ -152,6 +162,7 @@ export class OrdersService {
         },
         relations: {
           items: true,
+          address: true,
           shippingAddress: true,
           shipments: {
             shippingMethod: true,
@@ -169,6 +180,9 @@ export class OrdersService {
         return existingOrder;
       }
 
+      /**
+       * Lock and validate the selected shipping method.
+       */
       const shippingMethod = await manager
         .getRepository(ShippingMethod)
         .createQueryBuilder('shippingMethod')
@@ -225,6 +239,9 @@ export class OrdersService {
         );
       }
 
+      /**
+       * The address must be a saved address owned by this customer.
+       */
       const address = await this.findCustomerAddress(
         manager,
         userId,
@@ -248,12 +265,14 @@ export class OrdersService {
         idempotencyKey: dto.idempotencyKey,
         idempotencyPayloadHash: payloadHash,
         user: { id: userId },
+        addressId: address.id,
+        address,
         status: OrderStatus.PENDING,
         subtotal,
         shippingAmount: shippingAmount.toString(),
         discountAmount: '0',
         totalAmount,
-        note: dto.customerNote ?? null,
+        note: dto.customerNote?.trim() || null,
       });
 
       const savedOrder: Order = await orderRepository.save(order);
@@ -283,6 +302,10 @@ export class OrdersService {
       const savedItems: OrderItem[] =
         await orderItemRepository.save(orderItems);
 
+      /**
+       * Preserve the immutable address snapshot.
+       * The direct address relation above stores the original saved address ID.
+       */
       const shippingAddressRepository =
         manager.getRepository(OrderShippingAddress);
 
@@ -299,6 +322,10 @@ export class OrdersService {
       const savedShippingAddress: OrderShippingAddress =
         await shippingAddressRepository.save(shippingAddress);
 
+      /**
+       * The shipping method remains associated with the order through
+       * the existing OrderShipment relation.
+       */
       const shipmentRepository = manager.getRepository(OrderShipment);
 
       const shipment = shipmentRepository.create({
@@ -323,6 +350,7 @@ export class OrdersService {
         .delete(onlineItems.map((item) => item.id));
 
       savedOrder.items = savedItems;
+      savedOrder.address = address;
       savedOrder.shippingAddress = savedShippingAddress;
       savedOrder.shipments = [savedShipment];
 

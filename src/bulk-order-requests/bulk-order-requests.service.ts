@@ -22,6 +22,8 @@ import { BulkOrderRequestStatus } from './enums/bulk-order-request-status.enum';
 import { PaymentEvidenceSource } from './enums/payment-evidence-source.enum';
 import { PaymentEvidenceStatus } from './enums/payment-evidence-status.enum';
 import { CheckoutPurchaseMode } from '../common/enums/checkout-purchase-mode.enum';
+import { ShippingMethod } from '../shipping/entities/shipping-method.entity';
+import { Address } from '../users/entities';
 
 /**
  * Customer-safe representation of a bulk order request.
@@ -40,6 +42,10 @@ type CustomerBulkOrderRequest = Pick<
   | 'createdAt'
   | 'updatedAt'
   | 'deletedAt'
+  | 'addressId'
+  | 'address'
+  | 'shippingMethodId'
+  | 'shippingMethod'
   | 'items'
   | 'paymentEvidences'
 >;
@@ -77,6 +83,8 @@ export class BulkOrderRequestsService {
         customer: { id: customerId },
       },
       relations: {
+        address: true,
+        shippingMethod: true,
         items: true,
         paymentEvidences: {
           receiptMedia: true,
@@ -95,7 +103,7 @@ export class BulkOrderRequestsService {
    *
    * @param customerId ID of the authenticated customer.
    * @param requestId ID of the requested bulk order.
-   * @returns The request with its items and payment evidence.
+   * @returns The request with its items, delivery information, and payment evidence.
    * @throws NotFoundException When the request does not exist or is not owned
    * by the authenticated customer.
    */
@@ -109,6 +117,8 @@ export class BulkOrderRequestsService {
         customer: { id: customerId },
       },
       relations: {
+        address: true,
+        shippingMethod: true,
         items: true,
         paymentEvidences: {
           receiptMedia: true,
@@ -128,20 +138,25 @@ export class BulkOrderRequestsService {
    * shopping cart.
    *
    * @param customerId ID of the customer creating the request.
-   * @param dto Requested variant IDs, quantities, purchase mode, and optional note.
-   * @returns The created request with its items.
-   * @throws BadRequestException If the payload, purchase mode, or cart quantities are invalid.
-   * @throws NotFoundException If the customer cart does not exist.
+   * @param dto Requested variant IDs, quantities, purchase mode, delivery
+   * information, idempotency data, and optional note.
+   * @returns The created request with its items and delivery information.
+   * @throws BadRequestException If the payload, address, shipping method,
+   * purchase mode, or cart quantities are invalid.
+   * @throws NotFoundException If the customer, address, or cart does not exist.
    * @throws ConflictException If the idempotency key is reused with another payload.
    *
    * @remarks
-   * The customer's cart and its items are locked before validation.
+   * The customer's user row, cart, and cart items are locked before validation.
    * Every submitted variant must exist in the customer's cart.
    * Submitted quantities must exactly match the current cart quantities.
    *
    * SPLIT mode accepts only items exceeding their online order limits.
    * ALL_BULK mode accepts every cart item, but requires at least one item
    * to exceed its online order limit.
+   *
+   * The selected address must belong to the authenticated customer.
+   * The selected shipping method must be active.
    *
    * Request creation and cart item removal are atomic.
    * No inventory is reserved for bulk order requests.
@@ -174,13 +189,15 @@ export class BulkOrderRequestsService {
       .sort((first, second) => first.variantId - second.variantId);
 
     /**
-     * Purchase mode is part of the idempotency payload.
-     * The same key cannot be reused for a different checkout strategy.
+     * Delivery information is part of the idempotency payload.
+     * Reusing the same key with another address or shipping method is rejected.
      */
     const payloadHash = createHash('sha256')
       .update(
         JSON.stringify({
           purchaseMode,
+          addressId: dto.addressId,
+          shippingMethodId: dto.shippingMethodId,
           items: normalizedItems,
           customerNote: dto.customerNote?.trim() || null,
         }),
@@ -206,8 +223,11 @@ export class BulkOrderRequestsService {
 
       /**
        * Return the original request when this is an exact retry.
-       * This check must happen before cart validation because a successful
-       * previous request has already removed its submitted cart items.
+       *
+       * This check must happen before address, shipping method, and cart
+       * validation. A successful previous request has already removed its
+       * submitted cart items, and the shipping method may have been deactivated
+       * after the original request was created.
        */
       const existingRequest = await requestRepository.findOne({
         where: {
@@ -227,6 +247,47 @@ export class BulkOrderRequestsService {
         }
 
         return existingRequest.id;
+      }
+
+      /**
+       * Validate that the selected address belongs to the authenticated user.
+       */
+      const address = await manager.getRepository(Address).findOne({
+        where: {
+          id: dto.addressId,
+          user: { id: customerId },
+        },
+      });
+
+      if (!address) {
+        throw new NotFoundException('Delivery address not found.');
+      }
+
+      /**
+       * Lock and validate the selected shipping method.
+       */
+      const shippingMethod = await manager
+        .getRepository(ShippingMethod)
+        .createQueryBuilder('shippingMethod')
+        .where('shippingMethod.id = :shippingMethodId', {
+          shippingMethodId: dto.shippingMethodId,
+        })
+        .andWhere('shippingMethod.active = :active', {
+          active: true,
+        })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!shippingMethod) {
+        throw new BadRequestException(
+          'The selected shipping method is unavailable. Please select another method.',
+        );
+      }
+
+      if (BigInt(shippingMethod.price) < 0n) {
+        throw new BadRequestException(
+          'The selected shipping method has an invalid price.',
+        );
       }
 
       const cart = await cartRepository
@@ -278,7 +339,6 @@ export class BulkOrderRequestsService {
 
       /**
        * ALL_BULK must include every cart item.
-       * Exact variant and quantity matching is validated below as well.
        */
       if (
         purchaseMode === CheckoutPurchaseMode.ALL_BULK &&
@@ -321,9 +381,8 @@ export class BulkOrderRequestsService {
         this.validateQuantity(variant, requestedItem.quantity);
 
         /**
-         * Preserve the original bulk rule in SPLIT mode.
-         * ALL_BULK deliberately allows quantities at or below the online
-         * limit because the customer explicitly selected bulk processing.
+         * SPLIT mode only accepts quantities exceeding the online limit.
+         * ALL_BULK deliberately allows quantities at or below that limit.
          */
         if (
           purchaseMode === CheckoutPurchaseMode.SPLIT &&
@@ -362,15 +421,18 @@ export class BulkOrderRequestsService {
         subtotal: subtotal.toString(),
         customerNote: dto.customerNote?.trim() || null,
         customer: { id: customerId },
+        addressId: address.id,
+        address,
+        shippingMethodId: shippingMethod.id,
+        shippingMethod,
         items: requestItems.map((item) => itemRepository.create(item)),
       });
 
       const savedRequest = await requestRepository.save(request);
 
       /**
-       * In ALL_BULK mode, all cart items have been validated and are
-       * included in this deletion. In SPLIT mode, only submitted bulk
-       * items are removed; online-eligible items remain in the cart.
+       * In ALL_BULK mode every cart item has been included.
+       * In SPLIT mode only submitted bulk items are removed.
        */
       await cartItemRepository.delete(consumedCartItemIds);
 
@@ -383,6 +445,8 @@ export class BulkOrderRequestsService {
         customer: { id: customerId },
       },
       relations: {
+        address: true,
+        shippingMethod: true,
         items: true,
       },
     });
@@ -495,6 +559,10 @@ export class BulkOrderRequestsService {
       createdAt: request.createdAt,
       updatedAt: request.updatedAt,
       deletedAt: request.deletedAt,
+      addressId: request.addressId,
+      address: request.address,
+      shippingMethodId: request.shippingMethodId,
+      shippingMethod: request.shippingMethod,
       items: request.items,
       paymentEvidences: request.paymentEvidences,
     };

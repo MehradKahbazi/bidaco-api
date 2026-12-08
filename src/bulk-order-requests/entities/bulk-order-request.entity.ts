@@ -10,6 +10,8 @@ import {
 
 import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { User } from '../../users/entities/user.entity';
+import { Address } from '../../users/entities/address.entity';
+import { ShippingMethod } from '../../shipping/entities/shipping-method.entity';
 
 import { BulkOrderRequestStatus } from '../enums/bulk-order-request-status.enum';
 import { BulkOrderRequestItem } from './bulk-order-request-item.entity';
@@ -47,9 +49,7 @@ export class BulkOrderRequest extends AppBaseEntity {
   /**
    * Client-generated key that uniquely identifies this checkout attempt.
    *
-   * @remarks
    * Nullable only for requests created before checkout idempotency was added.
-   * New customer requests must provide this key.
    */
   @Column({
     name: 'idempotency_key',
@@ -60,10 +60,9 @@ export class BulkOrderRequest extends AppBaseEntity {
   idempotencyKey: string | null;
 
   /**
-   * SHA-256 fingerprint of the submitted variants, quantities, and note.
+   * SHA-256 fingerprint of the submitted checkout payload.
    *
-   * @remarks
-   * Prevents reusing one idempotency key for a different bulk request payload.
+   * Includes purchase mode, items, address, shipping method, and customer note.
    */
   @Column({
     name: 'idempotency_payload_hash',
@@ -145,6 +144,54 @@ export class BulkOrderRequest extends AppBaseEntity {
     foreignKeyConstraintName: 'FK_bulk_order_requests_customer',
   })
   customer: User;
+
+  /**
+   * Identifier of the saved customer address selected during checkout.
+   *
+   * Nullable only for requests created before this relation was introduced.
+   */
+  @Column({
+    name: 'address_id',
+    type: 'int',
+    nullable: true,
+  })
+  addressId: number | null;
+
+  /**
+   * Saved customer address selected for delivery.
+   */
+  @ManyToOne(() => Address, {
+    nullable: true,
+    onDelete: 'RESTRICT',
+  })
+  @JoinColumn({
+    name: 'address_id',
+    foreignKeyConstraintName: 'FK_bulk_order_requests_address',
+  })
+  address: Address | null;
+
+  /**
+   * Identifier of the shipping method selected during checkout.
+   */
+  @Column({
+    name: 'shipping_method_id',
+    type: 'int',
+    nullable: true,
+  })
+  shippingMethodId: number | null;
+
+  /**
+   * Shipping method selected for this bulk request.
+   */
+  @ManyToOne(() => ShippingMethod, {
+    nullable: true,
+    onDelete: 'RESTRICT',
+  })
+  @JoinColumn({
+    name: 'shipping_method_id',
+    foreignKeyConstraintName: 'FK_bulk_order_requests_shipping_method',
+  })
+  shippingMethod: ShippingMethod | null;
 
   /**
    * Administrator who last reviewed the request.
