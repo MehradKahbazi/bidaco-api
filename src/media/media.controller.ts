@@ -12,9 +12,6 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import multer from 'multer';
-import { existsSync, mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
 
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { AdminMediaQueryDto } from './dto/admin-media-query.dto';
@@ -24,15 +21,14 @@ import { MediaService } from './media.service';
  * MIME types accepted by the media upload endpoint.
  *
  * SVG is intentionally excluded because it can contain active content.
- * File extensions are generated from the validated MIME type rather than
- * trusting the extension supplied by the client.
+ * The actual file signature is validated by MediaService before storage.
  */
-const ALLOWED_IMAGE_TYPES: Readonly<Record<string, string>> = {
-  'image/jpeg': '.jpg',
-  'image/png': '.png',
-  'image/webp': '.webp',
-  'image/gif': '.gif',
-};
+const ALLOWED_IMAGE_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+] as const;
 
 /**
  * Maximum upload size accepted by the media library: 5 MiB.
@@ -43,8 +39,8 @@ const MAX_UPLOAD_SIZE = 5 * 1024 * 1024;
  * Exposes permission-protected endpoints for the administrative media
  * library.
  *
- * The upload endpoint stores image files on the local filesystem and
- * delegates database persistence and deletion rules to MediaService.
+ * Uploaded image content is first held in memory. MediaService validates
+ * the actual image signature before writing the file to local storage.
  */
 @Controller('admin/media')
 export class MediaController {
@@ -77,56 +73,28 @@ export class MediaController {
   /**
    * Uploads an image and creates its media-library database record.
    *
-   * The multipart form field must be named `file`. Multer writes the file
-   * under `public/static/media` using a generated UUID filename.
+   * The multipart form field must be named `file`. Multer stores the
+   * uploaded content in memory until MediaService validates its signature.
    *
    * @param file Uploaded image file.
    * @returns The persisted media record.
+   * @throws BadRequestException When no supported image is uploaded.
    */
   @Post('upload')
   @Permissions('media.create')
   @UseInterceptors(
     FileInterceptor('file', {
-      storage: multer.diskStorage({
-        destination: (_request, _file, callback) => {
-          const directory = resolve(process.cwd(), 'public', 'static', 'media');
-
-          try {
-            if (!existsSync(directory)) {
-              mkdirSync(directory, { recursive: true });
-            }
-
-            callback(null, directory);
-          } catch {
-            callback(
-              new Error('Unable to create media storage directory.'),
-              directory,
-            );
-          }
-        },
-
-        filename: (_request, file, callback) => {
-          const extension = ALLOWED_IMAGE_TYPES[file.mimetype];
-
-          // The file filter rejects unsupported MIME types before storage.
-          if (!extension) {
-            callback(new Error('Unsupported image file type.'), '');
-            return;
-          }
-
-          callback(null, `${randomUUID()}${extension}`);
-        },
-      }),
-
+      storage: multer.memoryStorage(),
       limits: {
         fileSize: MAX_UPLOAD_SIZE,
         files: 1,
       },
-
       fileFilter: (_request, file, callback) => {
-        if (!Object.hasOwn(ALLOWED_IMAGE_TYPES, file.mimetype)) {
-          // Reject the file without passing an error to the callback.
-          // The upload handler below returns the appropriate HTTP error.
+        if (
+          !ALLOWED_IMAGE_TYPES.includes(
+            file.mimetype as (typeof ALLOWED_IMAGE_TYPES)[number],
+          )
+        ) {
           callback(null, false);
           return;
         }
@@ -136,11 +104,11 @@ export class MediaController {
     }),
   )
   upload(@UploadedFile() file: Express.Multer.File) {
-    if (!file) {
+    if (!file?.buffer?.length) {
       throw new BadRequestException('No valid image file was uploaded.');
     }
 
-    return this.mediaService.createFromUpload(file);
+    return this.mediaService.createFromBuffer(file.buffer, file.mimetype);
   }
 
   /**

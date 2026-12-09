@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { existsSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { Repository } from 'typeorm';
 
@@ -13,6 +13,7 @@ import { Brand } from '../brands/entities/brand.entity';
 import { ProductMedia } from './entities/product-media.entity';
 import { Media } from './entities/media.entity';
 import { AdminMediaQueryDto } from './dto/admin-media-query.dto';
+import { randomUUID } from 'node:crypto';
 
 /**
  * Handles administrative media-library operations.
@@ -128,6 +129,122 @@ export class MediaService {
       this.removeUploadedFile(file.filename);
       throw error;
     }
+  }
+
+  /**
+   * Validates an image buffer and persists it as a media record.
+   *
+   * @param buffer Uploaded image contents.
+   * @param declaredMimeType MIME type reported by the upload client.
+   * @returns The persisted media record.
+   *
+   * @throws BadRequestException When the image is empty, unsupported,
+   * or its actual file signature does not match the declared MIME type.
+   *
+   * @remarks
+   * The file is written only after its binary signature has been validated.
+   * If database persistence fails, the physical file is removed.
+   */
+  async createFromBuffer(
+    buffer: Buffer,
+    declaredMimeType: string,
+  ): Promise<Media> {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw new BadRequestException('The uploaded image is empty.');
+    }
+
+    const actualMimeType = this.detectImageMimeType(buffer);
+
+    if (!actualMimeType || actualMimeType !== declaredMimeType) {
+      throw new BadRequestException(
+        'The uploaded file is not a valid image or its content does not match the declared image type.',
+      );
+    }
+
+    const extensions: Record<string, string> = {
+      'image/jpeg': '.jpg',
+      'image/png': '.png',
+      'image/webp': '.webp',
+      'image/gif': '.gif',
+    };
+
+    const extension = extensions[actualMimeType];
+
+    if (!extension) {
+      throw new BadRequestException('Unsupported image file type.');
+    }
+
+    const filename = `${randomUUID()}${extension}`;
+    const absolutePath = resolve(this.mediaDirectory, filename);
+
+    try {
+      mkdirSync(this.mediaDirectory, { recursive: true });
+
+      writeFileSync(absolutePath, buffer, {
+        flag: 'wx',
+      });
+
+      const media = this.mediaRepository.create({
+        path: `media/${filename}`,
+        mimeType: actualMimeType,
+        size: buffer.length,
+        width: null,
+        height: null,
+      });
+
+      return await this.mediaRepository.save(media);
+    } catch (error: unknown) {
+      this.removeUploadedFile(filename);
+      throw error;
+    }
+  }
+
+  /**
+   * Detects supported image formats using their binary signatures.
+   *
+   * @param buffer Uploaded file contents.
+   * @returns Detected MIME type or null when the signature is unsupported.
+   */
+  private detectImageMimeType(buffer: Buffer): string | null {
+    // JPEG
+    if (
+      buffer.length >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff
+    ) {
+      return 'image/jpeg';
+    }
+
+    // PNG
+    if (
+      buffer.length >= 8 &&
+      buffer
+        .subarray(0, 8)
+        .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    ) {
+      return 'image/png';
+    }
+
+    // GIF
+    if (
+      buffer.length >= 6 &&
+      (buffer.toString('ascii', 0, 6) === 'GIF87a' ||
+        buffer.toString('ascii', 0, 6) === 'GIF89a')
+    ) {
+      return 'image/gif';
+    }
+
+    // WebP
+    if (
+      buffer.length >= 12 &&
+      buffer.toString('ascii', 0, 4) === 'RIFF' &&
+      buffer.toString('ascii', 8, 12) === 'WEBP'
+    ) {
+      return 'image/webp';
+    }
+
+    return null;
   }
 
   /**

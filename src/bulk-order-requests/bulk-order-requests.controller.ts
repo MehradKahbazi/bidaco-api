@@ -19,9 +19,6 @@ import {
 } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import multer from 'multer';
-import { existsSync, mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
 
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { MediaService } from '../media/media.service';
@@ -35,12 +32,12 @@ import { BulkOrderRequestsService } from './bulk-order-requests.service';
 /**
  * MIME types accepted for customer payment receipt uploads.
  */
-const ALLOWED_RECEIPT_TYPES: Readonly<Record<string, string>> = {
-  'image/jpeg': '.jpg',
-  'image/png': '.png',
-  'image/webp': '.webp',
-  'image/gif': '.gif',
-};
+const ALLOWED_RECEIPT_TYPES: readonly string[] = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+];
 
 /**
  * Maximum size accepted for one payment receipt image.
@@ -136,13 +133,18 @@ export class BulkOrderRequestsController {
    *
    * @param customerId ID of the authenticated customer.
    * @param requestId ID of the target bulk order request.
-   * @param file Uploaded receipt image.
+   * @param file Uploaded receipt image held in memory.
    * @returns The persisted media record.
    *
+   * @throws BadRequestException When the request cannot accept evidence
+   * or the uploaded file is invalid.
+   *
    * @remarks
-   * Only the request owner can upload a receipt.
-   * Uploads are allowed only while payment evidence can still be submitted.
-   * The image is stored through the existing MediaService.
+   * The upload is held in memory until request ownership and status
+   * have been validated. No file is written to disk for unauthorized
+   * or ineligible requests.
+   *
+   * MediaService validates the actual image signature before persistence.
    */
   @Post(':requestId/payment-evidence/receipt')
   @ApiOperation({ summary: 'Upload a receipt for my bulk order request' })
@@ -156,40 +158,13 @@ export class BulkOrderRequestsController {
   })
   @UseInterceptors(
     FileInterceptor('file', {
-      storage: multer.diskStorage({
-        destination: (_request, _file, callback) => {
-          const directory = resolve(process.cwd(), 'public', 'static', 'media');
-
-          try {
-            if (!existsSync(directory)) {
-              mkdirSync(directory, { recursive: true });
-            }
-
-            callback(null, directory);
-          } catch {
-            callback(
-              new Error('Unable to create media storage directory.'),
-              directory,
-            );
-          }
-        },
-        filename: (_request, file, callback) => {
-          const extension = ALLOWED_RECEIPT_TYPES[file.mimetype];
-
-          if (!extension) {
-            callback(new Error('Unsupported receipt image type.'), '');
-            return;
-          }
-
-          callback(null, `${randomUUID()}${extension}`);
-        },
-      }),
+      storage: multer.memoryStorage(),
       limits: {
         fileSize: MAX_RECEIPT_SIZE,
         files: 1,
       },
       fileFilter: (_request, file, callback) => {
-        if (!Object.hasOwn(ALLOWED_RECEIPT_TYPES, file.mimetype)) {
+        if (!ALLOWED_RECEIPT_TYPES.includes(file.mimetype)) {
           callback(null, false);
           return;
         }
@@ -219,11 +194,11 @@ export class BulkOrderRequestsController {
       );
     }
 
-    if (!file) {
+    if (!file?.buffer?.length) {
       throw new BadRequestException('No valid receipt image was uploaded.');
     }
 
-    return this.mediaService.createFromUpload(file);
+    return this.mediaService.createFromBuffer(file.buffer, file.mimetype);
   }
 
   /**
