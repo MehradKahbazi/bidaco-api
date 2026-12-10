@@ -15,7 +15,10 @@ import { Cart } from '../cart/entities/cart.entity';
 import { CartItem } from '../cart/entities/cart-item.entity';
 import { CreateBulkOrderRequestDto } from './dto/create-bulk-order-request.dto';
 import { CreatePaymentEvidenceDto } from './dto/create-payment-evidence.dto';
-import { BulkOrderRequest } from './entities/bulk-order-request.entity';
+import {
+  BulkOrderRequest,
+  BulkOrderRequestDeliverySnapshot,
+} from './entities/bulk-order-request.entity';
 import { BulkOrderRequestItem } from './entities/bulk-order-request-item.entity';
 import { BulkOrderRequestPaymentEvidence } from './entities/bulk-order-request-payment-evidence.entity';
 import { BulkOrderRequestStatus } from './enums/bulk-order-request-status.enum';
@@ -29,26 +32,32 @@ import { Address } from '../users/entities';
  * Customer-safe representation of a bulk order request.
  *
  * Internal administrator notes and user relations are intentionally omitted.
+ * Delivery information is returned from the immutable request snapshot when
+ * available, with legacy relations used for older requests.
  */
-type CustomerBulkOrderRequest = Pick<
-  BulkOrderRequest,
-  | 'id'
-  | 'requestNumber'
-  | 'status'
-  | 'subtotal'
-  | 'customerNote'
-  | 'rejectionReason'
-  | 'reviewedAt'
-  | 'createdAt'
-  | 'updatedAt'
-  | 'deletedAt'
-  | 'addressId'
-  | 'address'
-  | 'shippingMethodId'
-  | 'shippingMethod'
-  | 'items'
-  | 'paymentEvidences'
->;
+type CustomerBulkOrderRequest = Omit<
+  Pick<
+    BulkOrderRequest,
+    | 'id'
+    | 'requestNumber'
+    | 'status'
+    | 'subtotal'
+    | 'customerNote'
+    | 'rejectionReason'
+    | 'reviewedAt'
+    | 'createdAt'
+    | 'updatedAt'
+    | 'deletedAt'
+    | 'addressId'
+    | 'shippingMethodId'
+    | 'items'
+    | 'paymentEvidences'
+  >,
+  never
+> & {
+  address: BulkOrderRequestDeliverySnapshot['address'] | null;
+  shippingMethod: BulkOrderRequestDeliverySnapshot['shippingMethod'] | null;
+};
 
 /**
  * Manages customer bulk order requests and payment evidence submissions.
@@ -155,8 +164,8 @@ export class BulkOrderRequestsService {
    * ALL_BULK mode accepts every cart item, but requires at least one item
    * to exceed its online order limit.
    *
-   * The selected address must belong to the authenticated customer.
-   * The selected shipping method must be active.
+   * The selected address and shipping method are copied into an immutable
+   * delivery snapshot when the request is created.
    *
    * Request creation and cart item removal are atomic.
    * No inventory is reserved for bulk order requests.
@@ -172,7 +181,6 @@ export class BulkOrderRequestsService {
     }
 
     const purchaseMode = dto.purchaseMode ?? CheckoutPurchaseMode.SPLIT;
-
     const variantIds = dto.items.map((item) => item.variantId);
 
     if (new Set(variantIds).size !== variantIds.length) {
@@ -225,9 +233,8 @@ export class BulkOrderRequestsService {
        * Return the original request when this is an exact retry.
        *
        * This check must happen before address, shipping method, and cart
-       * validation. A successful previous request has already removed its
-       * submitted cart items, and the shipping method may have been deactivated
-       * after the original request was created.
+       * validation because a successful previous request has already removed
+       * its submitted cart items.
        */
       const existingRequest = await requestRepository.findOne({
         where: {
@@ -290,6 +297,9 @@ export class BulkOrderRequestsService {
         );
       }
 
+      /**
+       * Lock the customer's cart.
+       */
       const cart = await cartRepository
         .createQueryBuilder('cart')
         .innerJoin('cart.user', 'user')
@@ -301,6 +311,9 @@ export class BulkOrderRequestsService {
         throw new NotFoundException('Cart not found.');
       }
 
+      /**
+       * Lock cart items and load their product and variant relations.
+       */
       const cartItems = await cartItemRepository
         .createQueryBuilder('cartItem')
         .innerJoin('cartItem.cart', 'cart')
@@ -314,6 +327,32 @@ export class BulkOrderRequestsService {
       if (cartItems.length === 0) {
         throw new BadRequestException('Your cart is empty.');
       }
+
+      /**
+       * Load variant attribute values separately.
+       *
+       * Keeping these joins outside the locked cart-item query avoids applying
+       * pessimistic locks to optional attribute relations.
+       */
+      const cartVariantIds = cartItems.map((cartItem) => cartItem.variant.id);
+
+      const variantsWithAttributes = await manager
+        .getRepository(ProductVariant)
+        .createQueryBuilder('variant')
+        .leftJoinAndSelect('variant.attributeValues', 'variantAttributeValue')
+        .leftJoinAndSelect(
+          'variantAttributeValue.attributeValue',
+          'attributeValue',
+        )
+        .leftJoinAndSelect('attributeValue.attribute', 'attribute')
+        .where('variant.id IN (:...variantIds)', {
+          variantIds: cartVariantIds,
+        })
+        .getMany();
+
+      const variantsById = new Map(
+        variantsWithAttributes.map((variant) => [variant.id, variant]),
+      );
 
       const cartItemsByVariantId = new Map(
         cartItems.map((cartItem) => [cartItem.variant.id, cartItem]),
@@ -398,13 +437,17 @@ export class BulkOrderRequestsService {
 
         subtotal += totalPrice;
 
+        const variantWithAttributes = variantsById.get(variant.id);
+
         requestItems.push({
           productId: product.id,
           variantId: variant.id,
           variant,
           productName: product.name,
           sku: variant.sku,
-          variantTitle: null,
+          variantTitle: variantWithAttributes
+            ? this.getVariantTitle(variantWithAttributes)
+            : null,
           quantity: requestedItem.quantity,
           unitPrice: unitPrice.toString(),
           totalPrice: totalPrice.toString(),
@@ -412,6 +455,29 @@ export class BulkOrderRequestsService {
 
         consumedCartItemIds.push(cartItem.id);
       }
+
+      /**
+       * Preserve delivery information as it existed when the request
+       * was submitted. Later address or shipping method edits will not
+       * change the historical request details.
+       */
+      const deliverySnapshot = {
+        address: {
+          id: address.id,
+          title: address.title,
+          receiverName: address.receiverName,
+          mobile: address.mobile,
+          province: address.province,
+          city: address.city,
+          postalCode: address.postalCode,
+          address: address.address,
+        },
+        shippingMethod: {
+          id: shippingMethod.id,
+          name: shippingMethod.name,
+          price: shippingMethod.price,
+        },
+      };
 
       const request = requestRepository.create({
         requestNumber: this.generateRequestNumber(),
@@ -425,6 +491,7 @@ export class BulkOrderRequestsService {
         address,
         shippingMethodId: shippingMethod.id,
         shippingMethod,
+        deliverySnapshot,
         items: requestItems.map((item) => itemRepository.create(item)),
       });
 
@@ -439,6 +506,9 @@ export class BulkOrderRequestsService {
       return savedRequest.id;
     });
 
+    /**
+     * Reload the saved request with its delivery and item relations.
+     */
     const createdRequest = await this.bulkOrderRequestRepository.findOne({
       where: {
         id: requestId,
@@ -544,6 +614,10 @@ export class BulkOrderRequestsService {
    *
    * @param request Loaded bulk order request.
    * @returns A customer-safe request representation.
+   *
+   * @remarks
+   * Delivery information is read from the immutable snapshot when available.
+   * Legacy requests fall back to their saved address and shipping relations.
    */
   private toCustomerRequest(
     request: BulkOrderRequest,
@@ -560,9 +634,13 @@ export class BulkOrderRequestsService {
       updatedAt: request.updatedAt,
       deletedAt: request.deletedAt,
       addressId: request.addressId,
-      address: request.address,
+      address: request.deliverySnapshot?.address
+        ? request.deliverySnapshot.address
+        : request.address,
       shippingMethodId: request.shippingMethodId,
-      shippingMethod: request.shippingMethod,
+      shippingMethod: request.deliverySnapshot?.shippingMethod
+        ? request.deliverySnapshot.shippingMethod
+        : request.shippingMethod,
       items: request.items,
       paymentEvidences: request.paymentEvidences,
     };
@@ -606,5 +684,32 @@ export class BulkOrderRequestsService {
     const randomSuffix = randomBytes(4).toString('hex').toUpperCase();
 
     return `BULK-${timestamp}-${randomSuffix}`;
+  }
+
+  /**
+   * Builds a human-readable title from a product variant's attribute values.
+   *
+   * @param variant - Product variant containing its attribute values.
+   * @returns Formatted attribute values or null when no valid values exist.
+   */
+  private getVariantTitle(variant: ProductVariant): string | null {
+    const attributeValues = variant.attributeValues ?? [];
+
+    const titleParts = attributeValues
+      .filter(
+        (item) =>
+          item.attributeValue?.attribute?.name && item.attributeValue?.value,
+      )
+      .sort(
+        (first, second) =>
+          (first.attributeValue.attribute.sortOrder ?? 0) -
+          (second.attributeValue.attribute.sortOrder ?? 0),
+      )
+      .map(
+        (item) =>
+          `${item.attributeValue.attribute.name}: ${item.attributeValue.value}`,
+      );
+
+    return titleParts.length > 0 ? titleParts.join('، ') : null;
   }
 }

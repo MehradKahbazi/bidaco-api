@@ -34,15 +34,17 @@ export class AdminBulkOrderRequestsService {
   /**
    * Returns all bulk order requests with their related information.
    *
-   * @remarks
-   * Loads customer, request items, delivery address, shipping method,
-   * payment evidence, submitters, receipt media, and evidence reviewers.
-   * Results are ordered by descending request identifier.
+   * @returns All bulk order requests ordered from newest to oldest.
    *
-   * @returns All bulk order requests.
+   * @remarks
+   * Loads customer, request items, delivery information, payment evidence,
+   * submitters, receipt media, and evidence reviewers.
+   *
+   * Delivery relations are replaced with their immutable snapshot values
+   * when a snapshot exists. Legacy requests use their original relations.
    */
   async findAll(): Promise<BulkOrderRequest[]> {
-    return this.requestsRepository.find({
+    const requests = await this.requestsRepository.find({
       relations: {
         customer: true,
         address: true,
@@ -59,14 +61,20 @@ export class AdminBulkOrderRequestsService {
         id: 'DESC',
       },
     });
+
+    return requests.map((request) => this.applyDeliverySnapshot(request));
   }
 
   /**
    * Returns one bulk order request by its identifier.
    *
-   * @param requestId - Identifier of the requested bulk order.
+   * @param requestId Identifier of the requested bulk order.
    * @returns The request and its related information.
    * @throws NotFoundException When the request does not exist.
+   *
+   * @remarks
+   * Loads all relations required by the administrator details page.
+   * Immutable delivery snapshot values take precedence over mutable relations.
    */
   async findOne(requestId: number): Promise<BulkOrderRequest> {
     const request = await this.requestsRepository.findOne({
@@ -89,7 +97,7 @@ export class AdminBulkOrderRequestsService {
       throw new NotFoundException('درخواست خرید عمده پیدا نشد.');
     }
 
-    return request;
+    return this.applyDeliverySnapshot(request);
   }
 
   /**
@@ -375,5 +383,40 @@ export class AdminBulkOrderRequestsService {
         'وضعیت درخواست اجازه انجام این عملیات را نمی‌دهد.',
       );
     }
+  }
+
+  /**
+   * Applies immutable delivery snapshot values to the request relations.
+   *
+   * @param request Bulk order request with delivery relations loaded.
+   * @returns The request with snapshot delivery information applied.
+   *
+   * @remarks
+   * The existing response structure is preserved so the admin frontend
+   * can continue using request.address and request.shippingMethod.
+   *
+   * Legacy requests without a snapshot retain their original relations.
+   */
+  private applyDeliverySnapshot(request: BulkOrderRequest): BulkOrderRequest {
+    const snapshot = request.deliverySnapshot;
+
+    if (!snapshot) {
+      return request;
+    }
+
+    if (snapshot.address) {
+      request.address = snapshot.address as unknown as NonNullable<
+        BulkOrderRequest['address']
+      >;
+    }
+
+    if (snapshot.shippingMethod) {
+      request.shippingMethod =
+        snapshot.shippingMethod as unknown as NonNullable<
+          BulkOrderRequest['shippingMethod']
+        >;
+    }
+
+    return request;
   }
 }

@@ -18,6 +18,27 @@ import { BulkOrderRequestItem } from './bulk-order-request-item.entity';
 import { BulkOrderRequestPaymentEvidence } from './bulk-order-request-payment-evidence.entity';
 
 /**
+ * Immutable delivery information captured when a bulk request is created.
+ */
+export interface BulkOrderRequestDeliverySnapshot {
+  address: {
+    id: number;
+    title: string | null;
+    receiverName: string;
+    mobile: string;
+    province: string;
+    city: string;
+    postalCode: string;
+    address: string;
+  };
+  shippingMethod: {
+    id: number;
+    name: string;
+    price: string;
+  };
+}
+
+/**
  * Represents a customer's request to purchase products in bulk.
  *
  * Bulk order requests are handled separately from regular online orders.
@@ -179,6 +200,21 @@ export class BulkOrderRequest extends AppBaseEntity {
     nullable: true,
   })
   shippingMethodId: number | null;
+
+  /**
+   * Immutable copy of the selected delivery address and shipping method.
+   *
+   * The original relations are retained for reference, while this snapshot
+   * preserves the exact information selected during checkout.
+   *
+   * Nullable for requests created before delivery snapshots were introduced.
+   */
+  @Column({
+    name: 'delivery_snapshot',
+    type: 'json',
+    nullable: true,
+  })
+  deliverySnapshot: BulkOrderRequestDeliverySnapshot | null;
 
   /**
    * Shipping method selected for this bulk request.
