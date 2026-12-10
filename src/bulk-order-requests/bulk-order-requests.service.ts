@@ -27,6 +27,7 @@ import { PaymentEvidenceStatus } from './enums/payment-evidence-status.enum';
 import { CheckoutPurchaseMode } from '../common/enums/checkout-purchase-mode.enum';
 import { ShippingMethod } from '../shipping/entities/shipping-method.entity';
 import { Address } from '../users/entities';
+import { Media } from '../media/entities';
 
 /**
  * Customer-safe representation of a bulk order request.
@@ -173,7 +174,7 @@ export class BulkOrderRequestsService {
   async create(
     customerId: number,
     dto: CreateBulkOrderRequestDto,
-  ): Promise<BulkOrderRequest> {
+  ): Promise<CustomerBulkOrderRequest> {
     if (!dto.items?.length) {
       throw new BadRequestException(
         'At least one product variant is required.',
@@ -525,7 +526,7 @@ export class BulkOrderRequestsService {
       throw new NotFoundException('Bulk order request was not found.');
     }
 
-    return createdRequest;
+    return this.toCustomerRequest(createdRequest);
   }
 
   /**
@@ -535,11 +536,12 @@ export class BulkOrderRequestsService {
    * @param requestId ID of the bulk order request.
    * @param dto Payment tracking number, receipt image, and description.
    * @returns The newly created payment evidence record.
-   * @throws BadRequestException If the evidence is empty or the request is closed.
-   * @throws NotFoundException If the request does not belong to the customer.
+   * @throws BadRequestException If the evidence is invalid or the request is closed.
+   * @throws NotFoundException If the request or receipt image does not exist.
    *
    * @remarks
    * Only the request owner can submit payment evidence.
+   * Receipt media is validated before it is attached to the request.
    * Evidence creation and request status updates are transactional.
    */
   async submitPaymentEvidence(
@@ -588,6 +590,36 @@ export class BulkOrderRequestsService {
         );
       }
 
+      if (receiptMediaId) {
+        const receiptMedia = await manager.getRepository(Media).findOne({
+          where: { id: receiptMediaId },
+          select: {
+            id: true,
+            mimeType: true,
+          },
+        });
+
+        if (!receiptMedia) {
+          throw new NotFoundException('Payment receipt image was not found.');
+        }
+
+        const allowedReceiptTypes = [
+          'image/jpeg',
+          'image/png',
+          'image/webp',
+          'image/gif',
+        ];
+
+        if (
+          !receiptMedia.mimeType ||
+          !allowedReceiptTypes.includes(receiptMedia.mimeType)
+        ) {
+          throw new BadRequestException(
+            'The selected payment receipt must be a supported image.',
+          );
+        }
+      }
+
       const evidence = evidenceRepository.create({
         request: { id: request.id },
         source: PaymentEvidenceSource.CUSTOMER,
@@ -616,12 +648,39 @@ export class BulkOrderRequestsService {
    * @returns A customer-safe request representation.
    *
    * @remarks
-   * Delivery information is read from the immutable snapshot when available.
-   * Legacy requests fall back to their saved address and shipping relations.
+   * Immutable delivery snapshot data takes precedence over current relations.
+   * Legacy requests use normalized values from their saved relations.
    */
   private toCustomerRequest(
     request: BulkOrderRequest,
   ): CustomerBulkOrderRequest {
+    const snapshot = request.deliverySnapshot;
+
+    const address = snapshot
+      ? snapshot.address
+      : request.address
+        ? {
+            id: request.address.id,
+            title: request.address.title,
+            receiverName: request.address.receiverName,
+            mobile: request.address.mobile,
+            province: request.address.province,
+            city: request.address.city,
+            postalCode: request.address.postalCode,
+            address: request.address.address,
+          }
+        : null;
+
+    const shippingMethod = snapshot
+      ? snapshot.shippingMethod
+      : request.shippingMethod
+        ? {
+            id: request.shippingMethod.id,
+            name: request.shippingMethod.name,
+            price: request.shippingMethod.price,
+          }
+        : null;
+
     return {
       id: request.id,
       requestNumber: request.requestNumber,
@@ -634,13 +693,9 @@ export class BulkOrderRequestsService {
       updatedAt: request.updatedAt,
       deletedAt: request.deletedAt,
       addressId: request.addressId,
-      address: request.deliverySnapshot?.address
-        ? request.deliverySnapshot.address
-        : request.address,
+      address,
       shippingMethodId: request.shippingMethodId,
-      shippingMethod: request.deliverySnapshot?.shippingMethod
-        ? request.deliverySnapshot.shippingMethod
-        : request.shippingMethod,
+      shippingMethod,
       items: request.items,
       paymentEvidences: request.paymentEvidences,
     };

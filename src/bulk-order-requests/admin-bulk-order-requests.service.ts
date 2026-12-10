@@ -10,11 +10,28 @@ import { Media } from '../media/entities/media.entity';
 import { CreatePaymentEvidenceDto } from './dto/create-payment-evidence.dto';
 import { RejectBulkOrderRequestDto } from './dto/reject-bulk-order-request.dto';
 import { ReviewPaymentEvidenceDto } from './dto/review-payment-evidence.dto';
-import { BulkOrderRequest } from './entities/bulk-order-request.entity';
+import {
+  BulkOrderRequest,
+  BulkOrderRequestDeliverySnapshot,
+} from './entities/bulk-order-request.entity';
 import { BulkOrderRequestPaymentEvidence } from './entities/bulk-order-request-payment-evidence.entity';
 import { BulkOrderRequestStatus } from './enums/bulk-order-request-status.enum';
 import { PaymentEvidenceSource } from './enums/payment-evidence-source.enum';
 import { PaymentEvidenceStatus } from './enums/payment-evidence-status.enum';
+
+/**
+ * Administrator-safe response representation of a bulk order request.
+ *
+ * Delivery relations are normalized to immutable snapshot structures
+ * instead of exposing mutable TypeORM relation entities.
+ */
+type AdminBulkOrderRequest = Omit<
+  BulkOrderRequest,
+  'address' | 'shippingMethod'
+> & {
+  address: BulkOrderRequestDeliverySnapshot['address'] | null;
+  shippingMethod: BulkOrderRequestDeliverySnapshot['shippingMethod'] | null;
+};
 
 /**
  * Handles administrator operations for bulk order requests.
@@ -40,10 +57,10 @@ export class AdminBulkOrderRequestsService {
    * Loads customer, request items, delivery information, payment evidence,
    * submitters, receipt media, and evidence reviewers.
    *
-   * Delivery relations are replaced with their immutable snapshot values
-   * when a snapshot exists. Legacy requests use their original relations.
+   * Delivery information is normalized from immutable snapshots.
+   * Legacy requests use their original saved relations.
    */
-  async findAll(): Promise<BulkOrderRequest[]> {
+  async findAll(): Promise<AdminBulkOrderRequest[]> {
     const requests = await this.requestsRepository.find({
       relations: {
         customer: true,
@@ -62,7 +79,7 @@ export class AdminBulkOrderRequestsService {
       },
     });
 
-    return requests.map((request) => this.applyDeliverySnapshot(request));
+    return requests.map((request) => this.toAdminRequest(request));
   }
 
   /**
@@ -74,9 +91,10 @@ export class AdminBulkOrderRequestsService {
    *
    * @remarks
    * Loads all relations required by the administrator details page.
-   * Immutable delivery snapshot values take precedence over mutable relations.
+   * Delivery information is normalized from immutable snapshots.
+   * Legacy requests use their original saved relations.
    */
-  async findOne(requestId: number): Promise<BulkOrderRequest> {
+  async findOne(requestId: number): Promise<AdminBulkOrderRequest> {
     const request = await this.requestsRepository.findOne({
       where: { id: requestId },
       relations: {
@@ -97,7 +115,7 @@ export class AdminBulkOrderRequestsService {
       throw new NotFoundException('درخواست خرید عمده پیدا نشد.');
     }
 
-    return this.applyDeliverySnapshot(request);
+    return this.toAdminRequest(request);
   }
 
   /**
@@ -260,7 +278,10 @@ export class AdminBulkOrderRequestsService {
    * Performs the final request confirmation.
    * At least one payment evidence must have VERIFIED status.
    */
-  async confirm(adminId: number, requestId: number): Promise<BulkOrderRequest> {
+  async confirm(
+    adminId: number,
+    requestId: number,
+  ): Promise<AdminBulkOrderRequest> {
     await this.dataSource.transaction(async (manager) => {
       const request = await this.getLockedRequest(manager, requestId);
 
@@ -310,7 +331,7 @@ export class AdminBulkOrderRequestsService {
     adminId: number,
     requestId: number,
     dto: RejectBulkOrderRequestDto,
-  ): Promise<BulkOrderRequest> {
+  ): Promise<AdminBulkOrderRequest> {
     const reason = dto.reason.trim();
 
     if (!reason) {
@@ -386,37 +407,49 @@ export class AdminBulkOrderRequestsService {
   }
 
   /**
-   * Applies immutable delivery snapshot values to the request relations.
+   * Creates an administrator response using immutable delivery information.
    *
    * @param request Bulk order request with delivery relations loaded.
-   * @returns The request with snapshot delivery information applied.
+   * @returns Normalized request with snapshot-based delivery information.
    *
    * @remarks
-   * The existing response structure is preserved so the admin frontend
-   * can continue using request.address and request.shippingMethod.
+   * Snapshot values take precedence over mutable database relations.
+   * Legacy requests without snapshots use their original saved relations.
    *
-   * Legacy requests without a snapshot retain their original relations.
+   * The original TypeORM entity is never mutated.
    */
-  private applyDeliverySnapshot(request: BulkOrderRequest): BulkOrderRequest {
+  private toAdminRequest(request: BulkOrderRequest): AdminBulkOrderRequest {
     const snapshot = request.deliverySnapshot;
 
-    if (!snapshot) {
-      return request;
-    }
+    const address = snapshot?.address
+      ? snapshot.address
+      : request.address
+        ? {
+            id: request.address.id,
+            title: request.address.title,
+            receiverName: request.address.receiverName,
+            mobile: request.address.mobile,
+            province: request.address.province,
+            city: request.address.city,
+            postalCode: request.address.postalCode,
+            address: request.address.address,
+          }
+        : null;
 
-    if (snapshot.address) {
-      request.address = snapshot.address as unknown as NonNullable<
-        BulkOrderRequest['address']
-      >;
-    }
+    const shippingMethod = snapshot?.shippingMethod
+      ? snapshot.shippingMethod
+      : request.shippingMethod
+        ? {
+            id: request.shippingMethod.id,
+            name: request.shippingMethod.name,
+            price: request.shippingMethod.price,
+          }
+        : null;
 
-    if (snapshot.shippingMethod) {
-      request.shippingMethod =
-        snapshot.shippingMethod as unknown as NonNullable<
-          BulkOrderRequest['shippingMethod']
-        >;
-    }
-
-    return request;
+    return {
+      ...request,
+      address,
+      shippingMethod,
+    };
   }
 }

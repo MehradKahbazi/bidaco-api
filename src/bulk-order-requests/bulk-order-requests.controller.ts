@@ -124,7 +124,7 @@ export class BulkOrderRequestsController {
   create(
     @CurrentUser('sub') customerId: number,
     @Body() dto: CreateBulkOrderRequestDto,
-  ): Promise<BulkOrderRequest> {
+  ) {
     return this.bulkOrderRequestsService.create(customerId, dto);
   }
 
