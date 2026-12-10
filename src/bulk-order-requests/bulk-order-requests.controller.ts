@@ -202,12 +202,21 @@ export class BulkOrderRequestsController {
   }
 
   /**
-   * Submits payment evidence for an existing bulk order request.
+   * Submits payment evidence and an optional receipt image
+   * for a bulk order request owned by the authenticated customer.
    *
    * @param customerId ID of the authenticated customer.
-   * @param requestId ID of the bulk order request.
-   * @param dto Payment tracking number, receipt image, and description.
+   * @param requestId ID of the target bulk order request.
+   * @param dto Payment tracking number, receipt media reference, and description.
+   * @param file Optional receipt image held in memory.
    * @returns The newly created payment evidence record.
+   *
+   * @throws BadRequestException When the uploaded receipt is invalid.
+   *
+   * @remarks
+   * The receipt image is persisted only after request ownership and status
+   * have been validated. If evidence submission fails after media creation,
+   * the newly created media record and its physical file are removed.
    */
   @Post(':requestId/payment-evidence')
   @ApiOperation({ summary: 'Submit payment evidence for a bulk order request' })
@@ -220,15 +229,87 @@ export class BulkOrderRequestsController {
     description: 'Payment evidence submitted successfully.',
     type: BulkOrderRequestPaymentEvidence,
   })
-  submitPaymentEvidence(
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: multer.memoryStorage(),
+      limits: {
+        fileSize: MAX_RECEIPT_SIZE,
+        files: 1,
+      },
+      fileFilter: (_request, file, callback) => {
+        if (!ALLOWED_RECEIPT_TYPES.includes(file.mimetype)) {
+          callback(
+            new BadRequestException('Unsupported payment receipt image type.'),
+            false,
+          );
+          return;
+        }
+
+        callback(null, true);
+      },
+    }),
+  )
+  async submitPaymentEvidence(
     @CurrentUser('sub') customerId: number,
     @Param('requestId', ParseIntPipe) requestId: number,
     @Body() dto: CreatePaymentEvidenceDto,
+    @UploadedFile() file?: Express.Multer.File,
   ): Promise<BulkOrderRequestPaymentEvidence> {
-    return this.bulkOrderRequestsService.submitPaymentEvidence(
+    /**
+     * Validate request ownership and status before persisting an uploaded file.
+     */
+    const request = await this.bulkOrderRequestsService.findMineById(
       customerId,
       requestId,
-      dto,
     );
+
+    const allowedStatuses = [
+      BulkOrderRequestStatus.AWAITING_PAYMENT,
+      BulkOrderRequestStatus.PAYMENT_UNDER_REVIEW,
+    ];
+
+    if (!allowedStatuses.includes(request.status)) {
+      throw new BadRequestException(
+        'Payment evidence cannot be submitted for this request.',
+      );
+    }
+
+    if (file && !file.buffer?.length) {
+      throw new BadRequestException('The uploaded receipt image is empty.');
+    }
+
+    let createdMediaId: number | null = null;
+
+    try {
+      /**
+       * Persist the uploaded receipt and attach its identifier to the DTO.
+       */
+      if (file) {
+        const media = await this.mediaService.createFromBuffer(
+          file.buffer,
+          file.mimetype,
+        );
+
+        createdMediaId = media.id;
+      }
+
+      return await this.bulkOrderRequestsService.submitPaymentEvidence(
+        customerId,
+        requestId,
+        {
+          ...dto,
+          ...(createdMediaId ? { receiptMediaId: createdMediaId } : {}),
+        },
+      );
+    } catch (error: unknown) {
+      /**
+       * Remove the newly uploaded media when evidence submission fails.
+       */
+      if (createdMediaId !== null) {
+        await this.mediaService.remove(createdMediaId).catch(() => undefined);
+      }
+
+      throw error;
+    }
   }
 }

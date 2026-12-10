@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -6,6 +7,8 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -20,6 +23,24 @@ import { CreatePaymentEvidenceDto } from './dto/create-payment-evidence.dto';
 import { RejectBulkOrderRequestDto } from './dto/reject-bulk-order-request.dto';
 import { ReviewPaymentEvidenceDto } from './dto/review-payment-evidence.dto';
 import { AdminBulkOrderRequestsService } from './admin-bulk-order-requests.service';
+import { MediaService } from '../media/media.service';
+import multer, { FileFilterCallback } from 'multer';
+import { FileInterceptor } from '@nestjs/platform-express';
+
+/**
+ * MIME types accepted for administrator payment receipt uploads.
+ */
+const ALLOWED_RECEIPT_TYPES: readonly string[] = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+];
+
+/**
+ * Maximum size accepted for one payment receipt image.
+ */
+const MAX_RECEIPT_SIZE = 5 * 1024 * 1024;
 
 /**
  * Exposes administrator endpoints for managing bulk order requests.
@@ -33,8 +54,15 @@ import { AdminBulkOrderRequestsService } from './admin-bulk-order-requests.servi
 @ApiBearerAuth('access-token')
 @Controller('admin/bulk-order-requests')
 export class AdminBulkOrderRequestsController {
+  /**
+   * Initializes the administrator controller dependencies.
+   *
+   * @param adminBulkOrderRequestsService Service handling administrator bulk order operations.
+   * @param mediaService Service responsible for persisting and removing uploaded media.
+   */
   constructor(
     private readonly adminBulkOrderRequestsService: AdminBulkOrderRequestsService,
+    private readonly mediaService: MediaService,
   ) {}
 
   /**
@@ -72,31 +100,88 @@ export class AdminBulkOrderRequestsController {
   }
 
   /**
-   * Adds payment evidence to a request on behalf of the customer.
+   * Adds payment evidence and an optional receipt image to a request
+   * on behalf of the authenticated administrator.
    *
-   * @param adminId - Identifier of the authenticated administrator.
-   * @param requestId - Identifier of the target request.
-   * @param dto - Payment tracking information and/or receipt image.
+   * @param adminId Identifier of the authenticated administrator.
+   * @param requestId Identifier of the target request.
+   * @param dto Payment tracking information and optional description.
+   * @param file Optional receipt image held in memory.
    * @returns The newly created payment evidence.
    *
    * @remarks
-   * @Post(':requestId/payment-evidence') creates ADMIN-sourced evidence.
-   * Requires the bulk-order-requests.create permission.
+   * The uploaded image is persisted before evidence submission.
+   * If submission fails, the newly created media record and physical file
+   * are removed to prevent orphaned uploads.
    */
   @Post(':requestId/payment-evidence')
   @Permissions('bulk-order-requests.create')
   @ApiOperation({ summary: 'Add payment evidence to a bulk order request' })
   @ApiParam({ name: 'requestId', type: Number })
-  submitPaymentEvidence(
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: multer.memoryStorage(),
+      limits: {
+        fileSize: MAX_RECEIPT_SIZE,
+        files: 1,
+      },
+      fileFilter: (
+        _req: Request,
+        file: Express.Multer.File,
+        callback: FileFilterCallback,
+      ): void => {
+        if (!ALLOWED_RECEIPT_TYPES.includes(file.mimetype)) {
+          callback(new BadRequestException('فرمت فایل رسید معتبر نیست.'));
+          return;
+        }
+
+        callback(null, true);
+      },
+    }),
+  )
+  async submitPaymentEvidence(
     @CurrentUser('sub') adminId: number,
     @Param('requestId', ParseIntPipe) requestId: number,
     @Body() dto: CreatePaymentEvidenceDto,
+    @UploadedFile() file?: Express.Multer.File,
   ) {
-    return this.adminBulkOrderRequestsService.submitPaymentEvidence(
-      adminId,
-      requestId,
-      dto,
-    );
+    if (file && !file.buffer?.length) {
+      throw new BadRequestException('The uploaded receipt image is empty.');
+    }
+
+    let createdMediaId: number | null = null;
+
+    try {
+      /**
+       * Persist the receipt image and attach its identifier to the evidence DTO.
+       */
+      if (file) {
+        const media = await this.mediaService.createFromBuffer(
+          file.buffer,
+          file.mimetype,
+        );
+
+        createdMediaId = media.id;
+      }
+
+      return await this.adminBulkOrderRequestsService.submitPaymentEvidence(
+        adminId,
+        requestId,
+        {
+          ...dto,
+          ...(createdMediaId ? { receiptMediaId: createdMediaId } : {}),
+        },
+      );
+    } catch (error: unknown) {
+      /**
+       * Remove the newly uploaded media when evidence submission fails.
+       */
+      if (createdMediaId !== null) {
+        await this.mediaService.remove(createdMediaId).catch(() => undefined);
+      }
+
+      throw error;
+    }
   }
 
   /**
