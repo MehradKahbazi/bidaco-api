@@ -114,8 +114,8 @@ export class MediaController {
   /**
    * Soft-deletes a media record and removes its managed local file.
    *
-   * Deletion is rejected while the media is referenced by a product or
-   * brand logo.
+   * Deletion is rejected while the media is referenced by a product,
+   * brand logo, or bulk order payment evidence.
    *
    * @param id Media identifier from the route.
    * @returns A deletion confirmation.

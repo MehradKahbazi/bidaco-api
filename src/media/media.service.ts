@@ -14,6 +14,7 @@ import { ProductMedia } from './entities/product-media.entity';
 import { Media } from './entities/media.entity';
 import { AdminMediaQueryDto } from './dto/admin-media-query.dto';
 import { randomUUID } from 'node:crypto';
+import { BulkOrderRequestPaymentEvidence } from '../bulk-order-requests/entities/bulk-order-request-payment-evidence.entity';
 
 /**
  * Handles administrative media-library operations.
@@ -47,6 +48,9 @@ export class MediaService {
 
     @InjectRepository(Brand)
     private readonly brandRepository: Repository<Brand>,
+
+    @InjectRepository(BulkOrderRequestPaymentEvidence)
+    private readonly paymentEvidenceRepository: Repository<BulkOrderRequestPaymentEvidence>,
   ) {}
 
   /**
@@ -250,9 +254,8 @@ export class MediaService {
   /**
    * Soft-deletes a media record and removes its physical file.
    *
-   * Product associations and brand-logo references are checked before
-   * deletion. This prevents existing catalog records from pointing to
-   * a missing asset.
+   * Product associations, brand-logo references, and payment evidence
+   * references are checked before deletion.
    *
    * @param id Media identifier.
    * @returns A deletion confirmation.
@@ -282,6 +285,22 @@ export class MediaService {
     if (brandLogoCount > 0) {
       throw new ConflictException(
         'This media file is currently used as a brand logo.',
+      );
+    }
+
+    /**
+     * Prevents deleting receipt images that are referenced
+     * by existing bulk order payment evidence records.
+     */
+    const paymentEvidenceCount = await this.paymentEvidenceRepository.count({
+      where: {
+        receiptMediaId: id,
+      },
+    });
+
+    if (paymentEvidenceCount > 0) {
+      throw new ConflictException(
+        'This media file is used as a bulk order payment receipt.',
       );
     }
 
