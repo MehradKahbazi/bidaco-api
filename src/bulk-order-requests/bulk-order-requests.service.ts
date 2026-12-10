@@ -529,21 +529,6 @@ export class BulkOrderRequestsService {
     return this.toCustomerRequest(createdRequest);
   }
 
-  /**
-   * Submits payment evidence for an existing bulk order request.
-   *
-   * @param customerId ID of the authenticated customer.
-   * @param requestId ID of the bulk order request.
-   * @param dto Payment tracking number, receipt image, and description.
-   * @returns The newly created payment evidence record.
-   * @throws BadRequestException If the evidence is invalid or the request is closed.
-   * @throws NotFoundException If the request or receipt image does not exist.
-   *
-   * @remarks
-   * Only the request owner can submit payment evidence.
-   * Receipt media is validated before it is attached to the request.
-   * Evidence creation and request status updates are transactional.
-   */
   async submitPaymentEvidence(
     customerId: number,
     requestId: number,
@@ -590,7 +575,47 @@ export class BulkOrderRequestsService {
         );
       }
 
+      /**
+       * Prevent reusing a tracking number within the same request.
+       * Comparison is case-insensitive and ignores surrounding whitespace.
+       */
+      if (trackingNumber) {
+        const duplicateTrackingNumber = await evidenceRepository
+          .createQueryBuilder('evidence')
+          .where('evidence.request_id = :requestId', {
+            requestId: request.id,
+          })
+          .andWhere('UPPER(TRIM(evidence.tracking_number)) = :trackingNumber', {
+            trackingNumber: trackingNumber.toUpperCase(),
+          })
+          .getOne();
+
+        if (duplicateTrackingNumber) {
+          throw new ConflictException(
+            'This payment tracking number has already been submitted for this request.',
+          );
+        }
+      }
+
+      /**
+       * Only one receipt image is allowed for the entire bulk request.
+       * All payment slips must be combined into that image.
+       */
       if (receiptMediaId) {
+        const existingReceipt = await evidenceRepository
+          .createQueryBuilder('evidence')
+          .where('evidence.request_id = :requestId', {
+            requestId: request.id,
+          })
+          .andWhere('evidence.receipt_media_id IS NOT NULL')
+          .getOne();
+
+        if (existingReceipt) {
+          throw new ConflictException(
+            'Only one receipt image is allowed for this bulk order request. Please combine all payment slips into one image.',
+          );
+        }
+
         const receiptMedia = await manager.getRepository(Media).findOne({
           where: { id: receiptMediaId },
           select: {

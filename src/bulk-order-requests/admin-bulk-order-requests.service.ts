@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -119,18 +120,28 @@ export class AdminBulkOrderRequestsService {
   }
 
   /**
-   * Adds payment evidence to a bulk order request as an administrator.
+   * Submits payment evidence on behalf of an administrator.
    *
-   * @param adminId - Identifier of the authenticated administrator.
-   * @param requestId - Identifier of the target request.
-   * @param dto - Tracking number, receipt media, and optional description.
-   * @returns The newly created payment evidence.
-   * @throws NotFoundException When the request or receipt media does not exist.
-   * @throws BadRequestException When the request cannot accept evidence.
+   * @param adminId - Identifier of the administrator submitting the evidence.
+   * @param requestId - Identifier of the bulk order request.
+   * @param dto - Payment tracking number, receipt media ID, and optional description.
+   * @returns The newly created payment evidence record.
+   *
+   * @throws BadRequestException If neither a tracking number nor a receipt image is provided.
+   * @throws BadRequestException If the request does not accept payment evidence.
+   * @throws BadRequestException If the receipt image has an unsupported MIME type.
+   * @throws ConflictException If the tracking number has already been submitted for this request.
+   * @throws ConflictException If a receipt image has already been submitted for this request.
+   * @throws NotFoundException If the bulk order request or receipt media cannot be found.
    *
    * @remarks
-   * Creates evidence with ADMIN as its source.
-   * The request status changes to PAYMENT_UNDER_REVIEW.
+   * The parent request is locked during the transaction to prevent concurrent evidence submissions.
+   * Tracking numbers must be unique within the same request, using case-insensitive comparison
+   * and ignoring surrounding whitespace.
+   * Only one receipt image is allowed per bulk order request, so all payment slips must be
+   * combined into a single image.
+   * Newly submitted evidence starts with PENDING status and moves the request to
+   * PAYMENT_UNDER_REVIEW.
    */
   async submitPaymentEvidence(
     adminId: number,
@@ -139,8 +150,9 @@ export class AdminBulkOrderRequestsService {
   ): Promise<BulkOrderRequestPaymentEvidence> {
     const trackingNumber = dto.trackingNumber?.trim() || null;
     const description = dto.description?.trim() || null;
+    const receiptMediaId = dto.receiptMediaId ?? null;
 
-    if (!trackingNumber && !dto.receiptMediaId) {
+    if (!trackingNumber && !receiptMediaId) {
       throw new BadRequestException(
         'ثبت شماره پیگیری یا تصویر رسید الزامی است.',
       );
@@ -151,33 +163,107 @@ export class AdminBulkOrderRequestsService {
 
       this.ensureRequestCanBeReviewed(request);
 
-      if (dto.receiptMediaId) {
+      const evidenceRepository = manager.getRepository(
+        BulkOrderRequestPaymentEvidence,
+      );
+
+      /**
+       * Checks whether the tracking number has already been submitted
+       * for this request, regardless of its previous review status.
+       */
+      if (trackingNumber) {
+        const duplicateTrackingNumber = await evidenceRepository
+          .createQueryBuilder('evidence')
+          .where('evidence.request_id = :requestId', {
+            requestId: request.id,
+          })
+          .andWhere('UPPER(TRIM(evidence.tracking_number)) = :trackingNumber', {
+            trackingNumber: trackingNumber.toUpperCase(),
+          })
+          .getOne();
+
+        if (duplicateTrackingNumber) {
+          throw new ConflictException(
+            'این شماره پیگیری قبلاً برای همین درخواست ثبت شده است.',
+          );
+        }
+      }
+
+      /**
+       * Ensures that the bulk order request does not already have
+       * a receipt image submitted through another payment evidence record.
+       */
+      if (receiptMediaId) {
+        const existingReceipt = await evidenceRepository
+          .createQueryBuilder('evidence')
+          .where('evidence.request_id = :requestId', {
+            requestId: request.id,
+          })
+          .andWhere('evidence.receipt_media_id IS NOT NULL')
+          .getOne();
+
+        if (existingReceipt) {
+          throw new ConflictException(
+            'برای این درخواست فقط یک تصویر رسید مجاز است. لطفاً تمام فیش‌ها را در یک تصویر قرار دهید.',
+          );
+        }
+
+        /**
+         * Retrieves the receipt media record to verify its existence
+         * and determine whether its MIME type is supported.
+         */
         const receiptMedia = await manager.getRepository(Media).findOne({
-          where: { id: dto.receiptMediaId },
-          select: { id: true },
+          where: { id: receiptMediaId },
+          select: {
+            id: true,
+            mimeType: true,
+          },
         });
 
         if (!receiptMedia) {
           throw new NotFoundException('تصویر رسید پرداخت پیدا نشد.');
         }
+
+        /**
+         * Defines the image MIME types accepted for payment receipts.
+         */
+        const allowedReceiptTypes = [
+          'image/jpeg',
+          'image/png',
+          'image/webp',
+          'image/gif',
+        ];
+
+        if (
+          !receiptMedia.mimeType ||
+          !allowedReceiptTypes.includes(receiptMedia.mimeType)
+        ) {
+          throw new BadRequestException(
+            'فرمت تصویر رسید پرداخت پشتیبانی نمی‌شود.',
+          );
+        }
       }
 
-      const evidenceRepository = manager.getRepository(
-        BulkOrderRequestPaymentEvidence,
-      );
-
+      /**
+       * Creates a pending payment evidence record associated with
+       * the administrator who submitted it.
+       */
       const evidence = evidenceRepository.create({
         request: { id: requestId } as never,
         source: PaymentEvidenceSource.ADMIN,
         submittedBy: { id: adminId } as never,
         trackingNumber,
-        receiptMediaId: dto.receiptMediaId ?? null,
+        receiptMediaId,
         description,
         status: PaymentEvidenceStatus.PENDING,
       });
 
       const savedEvidence = await evidenceRepository.save(evidence);
 
+      /**
+       * Updates the request status to indicate that payment evidence
+       * has been submitted and is awaiting administrative review.
+       */
       request.status = BulkOrderRequestStatus.PAYMENT_UNDER_REVIEW;
 
       await manager.getRepository(BulkOrderRequest).save(request);
