@@ -19,6 +19,9 @@ import { BulkOrderRequestPaymentEvidence } from './entities/bulk-order-request-p
 import { BulkOrderRequestStatus } from './enums/bulk-order-request-status.enum';
 import { PaymentEvidenceSource } from './enums/payment-evidence-source.enum';
 import { PaymentEvidenceStatus } from './enums/payment-evidence-status.enum';
+import { InventoryStock } from '../inventory/entities/inventory-stock.entity';
+import { InventoryMovement } from '../inventory/entities/inventory-movement.entity';
+import { InventoryMovementType } from '../inventory/enums/inventory-movement-type.enum';
 
 /**
  * Administrator-safe response representation of a bulk order request.
@@ -400,18 +403,20 @@ export class AdminBulkOrderRequestsService {
   }
 
   /**
-   * Rejects a bulk order request with a required explanation.
+   * Rejects a bulk order request and releases its reserved inventory.
    *
    * @param adminId - Identifier of the authenticated administrator.
    * @param requestId - Identifier of the request to reject.
    * @param dto - Rejection reason supplied by the administrator.
    * @returns The updated bulk order request.
-   * @throws NotFoundException When the request does not exist.
    * @throws BadRequestException When the reason is empty or the request is closed.
    *
    * @remarks
-   * Records the rejection reason, reviewer, and review time.
-   * Rejection applies to the whole request, not an individual evidence.
+   * The request status update and inventory release are committed
+   * as one transaction.
+   *
+   * All inventory reservations associated with this request are released.
+   * Historical inventory movement records are preserved.
    */
   async reject(
     adminId: number,
@@ -429,6 +434,8 @@ export class AdminBulkOrderRequestsService {
 
       this.ensureRequestCanBeReviewed(request);
 
+      await this.releaseBulkRequestInventory(manager, requestId);
+
       request.status = BulkOrderRequestStatus.REJECTED;
       request.rejectionReason = reason;
       request.reviewedBy = { id: adminId } as never;
@@ -438,6 +445,107 @@ export class AdminBulkOrderRequestsService {
     });
 
     return this.findOne(requestId);
+  }
+
+  /**
+   * Releases all inventory reservations associated with a bulk order request.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param requestId - Identifier of the rejected bulk order request.
+   * @returns Promise resolved after all reservations are released.
+   * @throws ConflictException If a reservation cannot be matched or released.
+   *
+   * @remarks
+   * Reservation movements are used as the source of truth for the exact
+   * warehouse allocations. Physical stock quantities remain unchanged.
+   * RELEASE movements are recorded for auditing.
+   */
+  private async releaseBulkRequestInventory(
+    manager: EntityManager,
+    requestId: number,
+  ): Promise<void> {
+    const movementRepository = manager.getRepository(InventoryMovement);
+    const stockRepository = manager.getRepository(InventoryStock);
+
+    const reservationMovements = await movementRepository.find({
+      where: {
+        referenceType: 'BULK_ORDER_REQUEST',
+        referenceId: requestId,
+        type: InventoryMovementType.RESERVE,
+      },
+      order: {
+        variantId: 'ASC',
+        warehouseId: 'ASC',
+      },
+    });
+
+    if (reservationMovements.length === 0) {
+      return;
+    }
+
+    const variantIds = [
+      ...new Set(reservationMovements.map((movement) => movement.variantId)),
+    ].sort((first, second) => first - second);
+
+    const stocks = await stockRepository
+      .createQueryBuilder('stock')
+      .innerJoinAndSelect('stock.warehouse', 'warehouse')
+      .where('stock.variant_id IN (:...variantIds)', {
+        variantIds,
+      })
+      .orderBy('stock.variant_id', 'ASC')
+      .addOrderBy('warehouse.id', 'ASC')
+      .setLock('pessimistic_write')
+      .getMany();
+
+    const stocksByLocation = new Map(
+      stocks.map((stock) => [
+        `${stock.variant.id}:${stock.warehouse.id}`,
+        stock,
+      ]),
+    );
+
+    const releaseMovements: InventoryMovement[] = [];
+
+    for (const reservation of reservationMovements) {
+      const stock = stocksByLocation.get(
+        `${reservation.variantId}:${reservation.warehouseId}`,
+      );
+
+      if (!stock) {
+        throw new ConflictException(
+          `Reserved inventory record was not found for variant ${reservation.variantId}.`,
+        );
+      }
+
+      if (stock.reservedQuantity < reservation.quantity) {
+        throw new ConflictException(
+          `Reserved inventory is insufficient for variant ${reservation.variantId}.`,
+        );
+      }
+
+      stock.reservedQuantity -= reservation.quantity;
+
+      releaseMovements.push(
+        movementRepository.create({
+          variantId: reservation.variantId,
+          variant: { id: reservation.variantId } as InventoryStock['variant'],
+          warehouseId: reservation.warehouseId,
+          warehouse: stock.warehouse,
+          type: InventoryMovementType.RELEASE,
+          quantity: reservation.quantity,
+          beforeQuantity: stock.quantity,
+          afterQuantity: stock.quantity,
+          referenceType: 'BULK_ORDER_REQUEST',
+          referenceId: requestId,
+          reason:
+            'Inventory reservation released after bulk request rejection.',
+        }),
+      );
+    }
+
+    await stockRepository.save(stocks);
+    await movementRepository.save(releaseMovements);
   }
 
   /**

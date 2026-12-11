@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomBytes } from 'node:crypto';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 
 import { ProductStatus } from '../products/enums/product-status.enum';
 import { User } from '../users/entities/user.entity';
@@ -28,6 +28,9 @@ import { CheckoutPurchaseMode } from '../common/enums/checkout-purchase-mode.enu
 import { ShippingMethod } from '../shipping/entities/shipping-method.entity';
 import { Address } from '../users/entities';
 import { Media } from '../media/entities';
+import { InventoryStock } from '../inventory/entities/inventory-stock.entity';
+import { InventoryMovement } from '../inventory/entities/inventory-movement.entity';
+import { InventoryMovementType } from '../inventory/enums/inventory-movement-type.enum';
 
 /**
  * Customer-safe representation of a bulk order request.
@@ -144,32 +147,33 @@ export class BulkOrderRequestsService {
   }
 
   /**
-   * Creates a bulk order request from items currently stored in the customer's
-   * shopping cart.
-   *
-   * @param customerId ID of the customer creating the request.
-   * @param dto Requested variant IDs, quantities, purchase mode, delivery
-   * information, idempotency data, and optional note.
-   * @returns The created request with its items and delivery information.
-   * @throws BadRequestException If the payload, address, shipping method,
-   * purchase mode, or cart quantities are invalid.
-   * @throws NotFoundException If the customer, address, or cart does not exist.
-   * @throws ConflictException If the idempotency key is reused with another payload.
+   * Creates a bulk order request from the customer's cart.
    *
    * @remarks
-   * The customer's user row, cart, and cart items are locked before validation.
-   * Every submitted variant must exist in the customer's cart.
-   * Submitted quantities must exactly match the current cart quantities.
+   * The method validates the customer's cart, selected delivery address,
+   * shipping method, product variants, and requested quantities.
    *
-   * SPLIT mode accepts only items exceeding their online order limits.
-   * ALL_BULK mode accepts every cart item, but requires at least one item
-   * to exceed its online order limit.
+   * Inventory availability is checked under pessimistic locks before the
+   * request is created. All requested quantities must be available; otherwise,
+   * the entire operation is rejected.
    *
-   * The selected address and shipping method are copied into an immutable
-   * delivery snapshot when the request is created.
+   * Inventory reservation, request creation, and cart item removal are
+   * executed within the same database transaction. Any failure rolls back
+   * all changes.
    *
-   * Request creation and cart item removal are atomic.
-   * No inventory is reserved for bulk order requests.
+   * Idempotency protection ensures that retrying an identical request
+   * returns the previously created request without creating another
+   * reservation or consuming cart items again.
+   *
+   * @param customerId - The ID of the customer creating the request.
+   * @param dto - The bulk order request data.
+   * @returns The created bulk order request with its delivery and item details.
+   * @throws BadRequestException If the cart, requested items, quantities,
+   * purchase mode, or selected shipping method is invalid.
+   * @throws NotFoundException If the customer, cart, delivery address,
+   * or requested resources cannot be found.
+   * @throws ConflictException If the idempotency key is reused with a
+   * different payload or available inventory is insufficient.
    */
   async create(
     customerId: number,
@@ -392,6 +396,16 @@ export class BulkOrderRequestsService {
       const requestItems: Partial<BulkOrderRequestItem>[] = [];
       const consumedCartItemIds: number[] = [];
 
+      /**
+       * Collect inventory requirements for every requested variant.
+       * Actual stock validation and locking happen after all cart validations.
+       */
+      const inventoryRequirements: Array<{
+        variantId: number;
+        quantity: number;
+        sku: string;
+      }> = [];
+
       let subtotal = 0n;
 
       for (const requestedItem of dto.items) {
@@ -433,6 +447,12 @@ export class BulkOrderRequestsService {
           );
         }
 
+        inventoryRequirements.push({
+          variantId: variant.id,
+          quantity: requestedItem.quantity,
+          sku: variant.sku,
+        });
+
         const unitPrice = BigInt(variant.price);
         const totalPrice = unitPrice * BigInt(requestedItem.quantity);
 
@@ -456,6 +476,17 @@ export class BulkOrderRequestsService {
 
         consumedCartItemIds.push(cartItem.id);
       }
+
+      /**
+       * Lock and validate all required inventory before creating the request.
+       *
+       * Every requested variant must have sufficient available stock.
+       * If even one variant is unavailable, the transaction is rolled back.
+       */
+      const inventoryAllocations = await this.prepareBulkInventoryAllocations(
+        manager,
+        inventoryRequirements,
+      );
 
       /**
        * Preserve delivery information as it existed when the request
@@ -499,6 +530,18 @@ export class BulkOrderRequestsService {
       const savedRequest = await requestRepository.save(request);
 
       /**
+       * Reserve all allocated inventory immediately after request creation.
+       *
+       * Reservation and request creation belong to the same transaction.
+       * Any failure rolls back the request, reservation, and inventory movements.
+       */
+      await this.reserveBulkInventory(
+        manager,
+        savedRequest.id,
+        inventoryAllocations,
+      );
+
+      /**
        * In ALL_BULK mode every cart item has been included.
        * In SPLIT mode only submitted bulk items are removed.
        */
@@ -529,6 +572,193 @@ export class BulkOrderRequestsService {
     return this.toCustomerRequest(createdRequest);
   }
 
+  /**
+   * Calculates deterministic inventory allocations for a bulk order request.
+   *
+   * Active warehouses are considered in ascending identifier order.
+   * Every relevant stock row is locked before available quantities
+   * are calculated, preventing concurrent requests from overselling.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param items - Required product variants and quantities.
+   * @returns Stock rows and quantities allocated to each request item.
+   * @throws ConflictException If any variant has insufficient available stock.
+   */
+  private async prepareBulkInventoryAllocations(
+    manager: EntityManager,
+    items: Array<{
+      variantId: number;
+      quantity: number;
+      sku: string;
+    }>,
+  ): Promise<
+    Array<{
+      stock: InventoryStock;
+      variantId: number;
+      quantity: number;
+    }>
+  > {
+    const variantIds = [...new Set(items.map((item) => item.variantId))].sort(
+      (first, second) => first - second,
+    );
+
+    const stocks = await manager
+      .getRepository(InventoryStock)
+      .createQueryBuilder('stock')
+      .innerJoinAndSelect('stock.variant', 'variant')
+      .innerJoinAndSelect('stock.warehouse', 'warehouse')
+      .where('stock.variant_id IN (:...variantIds)', {
+        variantIds,
+      })
+      .andWhere('warehouse.active = :active', {
+        active: true,
+      })
+      .orderBy('stock.variant_id', 'ASC')
+      .addOrderBy('warehouse.id', 'ASC')
+      .setLock('pessimistic_write')
+      .getMany();
+
+    const stocksByVariant = new Map<number, InventoryStock[]>();
+
+    for (const stock of stocks) {
+      const variantId = stock.variant.id;
+      const variantStocks = stocksByVariant.get(variantId) ?? [];
+
+      variantStocks.push(stock);
+      stocksByVariant.set(variantId, variantStocks);
+    }
+
+    const allocations: Array<{
+      stock: InventoryStock;
+      variantId: number;
+      quantity: number;
+    }> = [];
+
+    for (const item of items) {
+      let remainingQuantity = item.quantity;
+      const variantStocks = stocksByVariant.get(item.variantId) ?? [];
+
+      for (const stock of variantStocks) {
+        const availableQuantity = stock.quantity - stock.reservedQuantity;
+
+        if (availableQuantity <= 0) {
+          continue;
+        }
+
+        const allocatedQuantity = Math.min(
+          availableQuantity,
+          remainingQuantity,
+        );
+
+        allocations.push({
+          stock,
+          variantId: item.variantId,
+          quantity: allocatedQuantity,
+        });
+
+        remainingQuantity -= allocatedQuantity;
+
+        if (remainingQuantity === 0) {
+          break;
+        }
+      }
+
+      if (remainingQuantity > 0) {
+        throw new ConflictException(
+          `Insufficient available inventory for variant ${item.sku}.`,
+        );
+      }
+    }
+
+    return allocations;
+  }
+
+  /**
+   * Reserves allocated inventory and records movement history.
+   *
+   * Physical stock quantity remains unchanged. Only reservedQuantity
+   * is increased, reducing the available inventory for other operations.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param requestId - Created bulk order request identifier.
+   * @param allocations - Previously validated inventory allocations.
+   * @returns Promise resolved after all reservations and movements are saved.
+   */
+  private async reserveBulkInventory(
+    manager: EntityManager,
+    requestId: number,
+    allocations: Array<{
+      stock: InventoryStock;
+      variantId: number;
+      quantity: number;
+    }>,
+  ): Promise<void> {
+    const stockRepository = manager.getRepository(InventoryStock);
+    const movementRepository = manager.getRepository(InventoryMovement);
+
+    const movements: InventoryMovement[] = [];
+
+    for (const allocation of allocations) {
+      const { stock, variantId, quantity } = allocation;
+
+      stock.reservedQuantity += quantity;
+
+      movements.push(
+        movementRepository.create({
+          variantId,
+          variant: { id: variantId } as InventoryStock['variant'],
+          warehouseId: stock.warehouse.id,
+          warehouse: stock.warehouse,
+          type: InventoryMovementType.RESERVE,
+          quantity,
+          beforeQuantity: stock.quantity,
+          afterQuantity: stock.quantity,
+          referenceType: 'BULK_ORDER_REQUEST',
+          referenceId: requestId,
+          reason: 'Inventory reserved for bulk order request.',
+        }),
+      );
+    }
+
+    await stockRepository.save([
+      ...new Set(allocations.map((allocation) => allocation.stock)),
+    ]);
+
+    if (movements.length > 0) {
+      await movementRepository.save(movements);
+    }
+  }
+
+  /**
+   * Submits payment evidence for a bulk order request.
+   *
+   * @remarks
+   * At least one payment reference must be provided: a tracking number
+   * or a receipt image. Tracking numbers must be unique within the
+   * same bulk order request.
+   *
+   * Only one receipt image is allowed per request. Multiple payment
+   * receipts can be combined into a single image before submission.
+   *
+   * The evidence source, submitter, and submission timestamp are
+   * recorded for auditing purposes.
+   *
+   * If evidence submission fails after the receipt image has been
+   * uploaded, the newly uploaded file is removed to prevent orphaned
+   * media files.
+   *
+   * @param requestId - The ID of the bulk order request.
+   * @param userId - The ID of the customer submitting the evidence.
+   * @param dto - The payment evidence data, including an optional
+   * tracking number and receipt image.
+   * @returns The newly created payment evidence record.
+   * @throws NotFoundException If the bulk order request does not exist.
+   * @throws BadRequestException If neither a tracking number nor a
+   * receipt image is provided, or if the request does not allow
+   * additional payment evidence.
+   * @throws ConflictException If the tracking number is already
+   * registered for the same request or a receipt image already exists.
+   */
   async submitPaymentEvidence(
     customerId: number,
     requestId: number,
