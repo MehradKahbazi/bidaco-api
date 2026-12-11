@@ -154,6 +154,65 @@ export class BulkOrderRequest extends AppBaseEntity {
   reviewedAt: Date | null;
 
   /**
+   * Shipment tracking number assigned to the bulk request.
+   */
+  @Column({
+    name: 'tracking_number',
+    type: 'varchar',
+    length: 150,
+    nullable: true,
+  })
+  trackingNumber: string | null;
+
+  /**
+   * Date and time when the bulk request was shipped.
+   */
+  @Column({
+    name: 'shipped_at',
+    type: 'datetime',
+    precision: 6,
+    nullable: true,
+  })
+  shippedAt: Date | null;
+
+  /**
+   * Date and time when the bulk request was delivered.
+   */
+  @Column({
+    name: 'delivered_at',
+    type: 'datetime',
+    precision: 6,
+    nullable: true,
+  })
+  deliveredAt: Date | null;
+
+  /**
+   * Administrator who registered the shipment.
+   */
+  @ManyToOne(() => User, {
+    nullable: true,
+    onDelete: 'SET NULL',
+  })
+  @JoinColumn({
+    name: 'shipped_by',
+    foreignKeyConstraintName: 'FK_bulk_order_requests_shipped_by',
+  })
+  shippedBy: User | null;
+
+  /**
+   * Administrator who confirmed the delivery.
+   */
+  @ManyToOne(() => User, {
+    nullable: true,
+    onDelete: 'SET NULL',
+  })
+  @JoinColumn({
+    name: 'delivered_by',
+    foreignKeyConstraintName: 'FK_bulk_order_requests_delivered_by',
+  })
+  deliveredBy: User | null;
+
+  /**
    * Customer who created the request.
    */
   @ManyToOne(() => User, {

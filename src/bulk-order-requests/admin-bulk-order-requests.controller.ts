@@ -26,6 +26,7 @@ import { AdminBulkOrderRequestsService } from './admin-bulk-order-requests.servi
 import { MediaService } from '../media/media.service';
 import multer, { FileFilterCallback } from 'multer';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { ShipBulkOrderRequestDto } from './dto/ship-bulk-order-request.dto';
 
 /**
  * MIME types accepted for administrator payment receipt uploads.
@@ -236,6 +237,52 @@ export class AdminBulkOrderRequestsController {
     @Param('requestId', ParseIntPipe) requestId: number,
   ) {
     return this.adminBulkOrderRequestsService.confirm(adminId, requestId);
+  }
+
+  /**
+   * Registers shipment of a confirmed bulk order request.
+   *
+   * @param adminId - Identifier of the authenticated administrator.
+   * @param requestId - Identifier of the bulk order request.
+   * @param dto - Optional shipment tracking information.
+   * @returns The updated bulk order request.
+   *
+   * @remarks
+   * Requires the bulk-order-requests.update permission.
+   * Inventory is deducted transactionally when shipment is registered.
+   */
+  @Patch(':requestId/ship')
+  @Permissions('bulk-order-requests.update')
+  @ApiOperation({ summary: 'Ship a confirmed bulk order request' })
+  @ApiParam({ name: 'requestId', type: Number })
+  ship(
+    @CurrentUser('sub') adminId: number,
+    @Param('requestId', ParseIntPipe) requestId: number,
+    @Body() dto: ShipBulkOrderRequestDto,
+  ) {
+    return this.adminBulkOrderRequestsService.ship(adminId, requestId, dto);
+  }
+
+  /**
+   * Confirms delivery of a shipped bulk order request.
+   *
+   * @param adminId - Identifier of the authenticated administrator.
+   * @param requestId - Identifier of the bulk order request.
+   * @returns The updated bulk order request.
+   *
+   * @remarks
+   * Requires the bulk-order-requests.update permission.
+   * Delivery confirmation does not change inventory.
+   */
+  @Patch(':requestId/deliver')
+  @Permissions('bulk-order-requests.update')
+  @ApiOperation({ summary: 'Mark a bulk order request as delivered' })
+  @ApiParam({ name: 'requestId', type: Number })
+  deliver(
+    @CurrentUser('sub') adminId: number,
+    @Param('requestId', ParseIntPipe) requestId: number,
+  ) {
+    return this.adminBulkOrderRequestsService.deliver(adminId, requestId);
   }
 
   /**

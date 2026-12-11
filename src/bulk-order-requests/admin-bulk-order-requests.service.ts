@@ -22,6 +22,7 @@ import { PaymentEvidenceStatus } from './enums/payment-evidence-status.enum';
 import { InventoryStock } from '../inventory/entities/inventory-stock.entity';
 import { InventoryMovement } from '../inventory/entities/inventory-movement.entity';
 import { InventoryMovementType } from '../inventory/enums/inventory-movement-type.enum';
+import { ShipBulkOrderRequestDto } from './dto/ship-bulk-order-request.dto';
 
 /**
  * Administrator-safe response representation of a bulk order request.
@@ -71,6 +72,8 @@ export class AdminBulkOrderRequestsService {
         address: true,
         shippingMethod: true,
         items: true,
+        shippedBy: true,
+        deliveredBy: true,
         paymentEvidences: {
           submittedBy: true,
           receiptMedia: true,
@@ -112,6 +115,8 @@ export class AdminBulkOrderRequestsService {
           reviewedBy: true,
         },
         reviewedBy: true,
+        shippedBy: true,
+        deliveredBy: true,
       },
     });
 
@@ -448,17 +453,23 @@ export class AdminBulkOrderRequestsService {
   }
 
   /**
-   * Releases all inventory reservations associated with a bulk order request.
+   * Releases all outstanding inventory reservations associated with a bulk order request.
    *
    * @param manager - Active transaction entity manager.
-   * @param requestId - Identifier of the rejected bulk order request.
-   * @returns Promise resolved after all reservations are released.
-   * @throws ConflictException If a reservation cannot be matched or released.
+   * @param requestId - Identifier of the bulk order request.
+   * @returns Promise resolved after all outstanding reservations are released.
+   * @throws ConflictException If a reservation cannot be matched to stock
+   * or the reserved stock quantity is insufficient.
    *
    * @remarks
-   * Reservation movements are used as the source of truth for the exact
-   * warehouse allocations. Physical stock quantities remain unchanged.
-   * RELEASE movements are recorded for auditing.
+   * Net reservations are calculated from RESERVE minus RELEASE movements,
+   * grouped by product variant and warehouse.
+   *
+   * This prevents previously released quantities from being released again.
+   * Physical stock quantities remain unchanged.
+   *
+   * Stock updates and RELEASE movement records are persisted within the
+   * caller's transaction.
    */
   private async releaseBulkRequestInventory(
     manager: EntityManager,
@@ -467,32 +478,97 @@ export class AdminBulkOrderRequestsService {
     const movementRepository = manager.getRepository(InventoryMovement);
     const stockRepository = manager.getRepository(InventoryStock);
 
-    const reservationMovements = await movementRepository.find({
-      where: {
+    /**
+     * Load all reservation-related movements for this request.
+     * Both reservation and release movements are required to calculate
+     * the remaining reserved quantity accurately.
+     */
+    const movements = await movementRepository
+      .createQueryBuilder('movement')
+      .where('movement.referenceType = :referenceType', {
         referenceType: 'BULK_ORDER_REQUEST',
-        referenceId: requestId,
-        type: InventoryMovementType.RESERVE,
-      },
-      order: {
-        variantId: 'ASC',
-        warehouseId: 'ASC',
-      },
-    });
+      })
+      .andWhere('movement.referenceId = :requestId', { requestId })
+      .andWhere('movement.type IN (:...types)', {
+        types: [InventoryMovementType.RESERVE, InventoryMovementType.RELEASE],
+      })
+      .orderBy('movement.id', 'ASC')
+      .getMany();
 
-    if (reservationMovements.length === 0) {
+    if (movements.length === 0) {
+      return;
+    }
+
+    /**
+     * Calculate outstanding reservations for each variant and warehouse.
+     */
+    const reservationBalances = new Map<
+      string,
+      {
+        variantId: number;
+        warehouseId: number;
+        quantity: number;
+      }
+    >();
+
+    for (const movement of movements) {
+      const key = `${movement.variantId}:${movement.warehouseId}`;
+      const current = reservationBalances.get(key);
+
+      const quantity =
+        movement.type === InventoryMovementType.RESERVE
+          ? movement.quantity
+          : -movement.quantity;
+
+      if (current) {
+        current.quantity += quantity;
+      } else {
+        reservationBalances.set(key, {
+          variantId: movement.variantId,
+          warehouseId: movement.warehouseId,
+          quantity,
+        });
+      }
+    }
+
+    /**
+     * A negative balance indicates inconsistent reservation history.
+     */
+    const hasInvalidBalance = Array.from(reservationBalances.values()).some(
+      (reservation) => reservation.quantity < 0,
+    );
+
+    if (hasInvalidBalance) {
+      throw new ConflictException(
+        'Bulk request inventory reservation history is inconsistent.',
+      );
+    }
+
+    const outstandingReservations = Array.from(
+      reservationBalances.values(),
+    ).filter((reservation) => reservation.quantity > 0);
+
+    if (outstandingReservations.length === 0) {
       return;
     }
 
     const variantIds = [
-      ...new Set(reservationMovements.map((movement) => movement.variantId)),
+      ...new Set(
+        outstandingReservations.map((reservation) => reservation.variantId),
+      ),
     ].sort((first, second) => first - second);
 
+    /**
+     * Lock stock rows in a deterministic order.
+     *
+     * Both relations are loaded because stock matching requires the
+     * variant and warehouse identifiers.
+     */
     const stocks = await stockRepository
       .createQueryBuilder('stock')
+      .innerJoinAndSelect('stock.variant', 'variant')
       .innerJoinAndSelect('stock.warehouse', 'warehouse')
-      .where('stock.variant_id IN (:...variantIds)', {
-        variantIds,
-      })
+      .where('stock.variant_id IN (:...variantIds)', { variantIds })
       .orderBy('stock.variant_id', 'ASC')
       .addOrderBy('warehouse.id', 'ASC')
       .setLock('pessimistic_write')
@@ -507,14 +583,14 @@ export class AdminBulkOrderRequestsService {
 
     const releaseMovements: InventoryMovement[] = [];
 
-    for (const reservation of reservationMovements) {
+    for (const reservation of outstandingReservations) {
       const stock = stocksByLocation.get(
         `${reservation.variantId}:${reservation.warehouseId}`,
       );
 
       if (!stock) {
         throw new ConflictException(
-          `Reserved inventory record was not found for variant ${reservation.variantId}.`,
+          `Reserved inventory record was not found for variant ${reservation.variantId} and warehouse ${reservation.warehouseId}.`,
         );
       }
 
@@ -523,6 +599,8 @@ export class AdminBulkOrderRequestsService {
           `Reserved inventory is insufficient for variant ${reservation.variantId}.`,
         );
       }
+
+      const beforeQuantity = stock.quantity;
 
       stock.reservedQuantity -= reservation.quantity;
 
@@ -534,17 +612,36 @@ export class AdminBulkOrderRequestsService {
           warehouse: stock.warehouse,
           type: InventoryMovementType.RELEASE,
           quantity: reservation.quantity,
-          beforeQuantity: stock.quantity,
+          beforeQuantity,
           afterQuantity: stock.quantity,
           referenceType: 'BULK_ORDER_REQUEST',
           referenceId: requestId,
           reason:
-            'Inventory reservation released after bulk request rejection.',
+            'Inventory reservation released after bulk order request rejection.',
         }),
       );
     }
 
-    await stockRepository.save(stocks);
+    /**
+     * Persist stock updates and their corresponding audit movements.
+     * Both operations participate in the caller's transaction.
+     */
+    await stockRepository.save(
+      outstandingReservations.map((reservation) => {
+        const stock = stocksByLocation.get(
+          `${reservation.variantId}:${reservation.warehouseId}`,
+        );
+
+        if (!stock) {
+          throw new ConflictException(
+            `Reserved inventory record was not found for variant ${reservation.variantId}.`,
+          );
+        }
+
+        return stock;
+      }),
+    );
+
     await movementRepository.save(releaseMovements);
   }
 
@@ -645,5 +742,262 @@ export class AdminBulkOrderRequestsService {
       address,
       shippingMethod,
     };
+  }
+  /**
+   * Ships a confirmed bulk order request and deducts its reserved inventory.
+   *
+   * @param adminId - Identifier of the administrator registering the shipment.
+   * @param requestId - Identifier of the bulk order request.
+   * @param dto - Optional shipment tracking information.
+   * @returns The updated bulk order request.
+   * @throws NotFoundException If the request does not exist.
+   * @throws BadRequestException If the request is not confirmed.
+   * @throws ConflictException If inventory reservations are inconsistent.
+   *
+   * @remarks
+   * The request must be CONFIRMED before it can be shipped.
+   *
+   * Inventory quantity and reserved quantity are decreased together.
+   * A RELEASE movement closes the reservation balance, and a SALE
+   * movement records the physical stock deduction.
+   *
+   * Inventory changes and the SHIPPED status update are committed
+   * in the same transaction.
+   */
+  async ship(
+    adminId: number,
+    requestId: number,
+    dto: ShipBulkOrderRequestDto,
+  ): Promise<AdminBulkOrderRequest> {
+    await this.dataSource.transaction(async (manager) => {
+      const request = await this.getLockedRequest(manager, requestId);
+
+      if (request.status !== BulkOrderRequestStatus.CONFIRMED) {
+        throw new BadRequestException(
+          'Only confirmed bulk order requests can be shipped.',
+        );
+      }
+
+      await this.fulfillBulkRequestInventory(manager, requestId);
+
+      request.status = BulkOrderRequestStatus.SHIPPED;
+      request.trackingNumber = dto.trackingNumber?.trim() || null;
+      request.shippedAt = new Date();
+      request.shippedBy = { id: adminId } as never;
+
+      await manager.getRepository(BulkOrderRequest).save(request);
+    });
+
+    return this.findOne(requestId);
+  }
+
+  /**
+   * Marks a shipped bulk order request as delivered.
+   *
+   * @param adminId - Identifier of the administrator confirming delivery.
+   * @param requestId - Identifier of the bulk order request.
+   * @returns The updated bulk order request.
+   * @throws NotFoundException If the request does not exist.
+   * @throws BadRequestException If the request has not been shipped.
+   *
+   * @remarks
+   * Delivery confirmation does not modify inventory.
+   * The request must already be in SHIPPED status.
+   */
+  async deliver(
+    adminId: number,
+    requestId: number,
+  ): Promise<AdminBulkOrderRequest> {
+    await this.dataSource.transaction(async (manager) => {
+      const request = await this.getLockedRequest(manager, requestId);
+
+      if (request.status !== BulkOrderRequestStatus.SHIPPED) {
+        throw new BadRequestException(
+          'Only shipped bulk order requests can be marked as delivered.',
+        );
+      }
+
+      request.status = BulkOrderRequestStatus.DELIVERED;
+      request.deliveredAt = new Date();
+      request.deliveredBy = { id: adminId } as never;
+
+      await manager.getRepository(BulkOrderRequest).save(request);
+    });
+
+    return this.findOne(requestId);
+  }
+
+  /**
+   * Deducts all outstanding inventory reservations for a bulk request.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param requestId - Identifier of the bulk order request.
+   * @returns Resolves after stock balances and inventory movements are saved.
+   * @throws ConflictException If reservation history or stock balances are inconsistent.
+   *
+   * @remarks
+   * Outstanding quantities are calculated from RESERVE minus RELEASE
+   * movements, grouped by variant and warehouse.
+   *
+   * For every outstanding reservation:
+   * - reservedQuantity is decreased.
+   * - physical quantity is decreased.
+   * - a RELEASE movement closes the reservation.
+   * - a SALE movement records the stock deduction.
+   *
+   * The caller must hold the request lock and execute this method
+   * inside the same transaction as the request status update.
+   */
+  private async fulfillBulkRequestInventory(
+    manager: EntityManager,
+    requestId: number,
+  ): Promise<void> {
+    const movementRepository = manager.getRepository(InventoryMovement);
+    const stockRepository = manager.getRepository(InventoryStock);
+
+    const movements = await movementRepository
+      .createQueryBuilder('movement')
+      .where('movement.referenceType = :referenceType', {
+        referenceType: 'BULK_ORDER_REQUEST',
+      })
+      .andWhere('movement.referenceId = :requestId', { requestId })
+      .andWhere('movement.type IN (:...types)', {
+        types: [InventoryMovementType.RESERVE, InventoryMovementType.RELEASE],
+      })
+      .orderBy('movement.id', 'ASC')
+      .getMany();
+
+    const balances = new Map<
+      string,
+      {
+        variantId: number;
+        warehouseId: number;
+        quantity: number;
+      }
+    >();
+
+    for (const movement of movements) {
+      const key = `${movement.variantId}:${movement.warehouseId}`;
+      const current = balances.get(key);
+
+      const delta =
+        movement.type === InventoryMovementType.RESERVE
+          ? movement.quantity
+          : -movement.quantity;
+
+      if (current) {
+        current.quantity += delta;
+      } else {
+        balances.set(key, {
+          variantId: movement.variantId,
+          warehouseId: movement.warehouseId,
+          quantity: delta,
+        });
+      }
+    }
+
+    const allBalances = Array.from(balances.values());
+
+    if (allBalances.some((balance) => balance.quantity < 0)) {
+      throw new ConflictException(
+        'Bulk request inventory reservation history is inconsistent.',
+      );
+    }
+
+    const outstanding = allBalances.filter((balance) => balance.quantity > 0);
+
+    if (outstanding.length === 0) {
+      throw new ConflictException(
+        'No outstanding inventory reservation exists for this request.',
+      );
+    }
+
+    const variantIds = [
+      ...new Set(outstanding.map((item) => item.variantId)),
+    ].sort((a, b) => a - b);
+
+    const warehouseIds = [
+      ...new Set(outstanding.map((item) => item.warehouseId)),
+    ].sort((a, b) => a - b);
+
+    const stocks = await stockRepository
+      .createQueryBuilder('stock')
+      .innerJoinAndSelect('stock.variant', 'variant')
+      .innerJoinAndSelect('stock.warehouse', 'warehouse')
+      .where('stock.variant_id IN (:...variantIds)', { variantIds })
+      .andWhere('stock.warehouse_id IN (:...warehouseIds)', {
+        warehouseIds,
+      })
+      .orderBy('stock.variant_id', 'ASC')
+      .addOrderBy('stock.warehouse_id', 'ASC')
+      .setLock('pessimistic_write')
+      .getMany();
+
+    const stocksByLocation = new Map(
+      stocks.map((stock) => [
+        `${stock.variant.id}:${stock.warehouse.id}`,
+        stock,
+      ]),
+    );
+
+    const releaseMovements: InventoryMovement[] = [];
+    const saleMovements: InventoryMovement[] = [];
+
+    for (const reservation of outstanding) {
+      const key = `${reservation.variantId}:${reservation.warehouseId}`;
+      const stock = stocksByLocation.get(key);
+
+      if (!stock) {
+        throw new ConflictException(
+          `Inventory stock not found for variant ${reservation.variantId} and warehouse ${reservation.warehouseId}.`,
+        );
+      }
+
+      if (
+        stock.reservedQuantity < reservation.quantity ||
+        stock.quantity < reservation.quantity
+      ) {
+        throw new ConflictException(
+          `Reserved or physical inventory is insufficient for variant ${reservation.variantId}.`,
+        );
+      }
+
+      const previousQuantity = stock.quantity;
+
+      stock.reservedQuantity -= reservation.quantity;
+      stock.quantity -= reservation.quantity;
+
+      releaseMovements.push(
+        movementRepository.create({
+          variantId: reservation.variantId,
+          warehouseId: reservation.warehouseId,
+          type: InventoryMovementType.RELEASE,
+          quantity: reservation.quantity,
+          beforeQuantity: previousQuantity,
+          afterQuantity: previousQuantity,
+          referenceType: 'BULK_ORDER_REQUEST',
+          referenceId: requestId,
+          reason:
+            'Inventory reservation consumed during bulk request shipment.',
+        }),
+      );
+
+      saleMovements.push(
+        movementRepository.create({
+          variantId: reservation.variantId,
+          warehouseId: reservation.warehouseId,
+          type: InventoryMovementType.SALE,
+          quantity: reservation.quantity,
+          beforeQuantity: previousQuantity,
+          afterQuantity: stock.quantity,
+          referenceType: 'BULK_ORDER_REQUEST',
+          referenceId: requestId,
+          reason: 'Inventory sold and shipped for bulk order request.',
+        }),
+      );
+    }
+
+    await stockRepository.save(stocks);
+    await movementRepository.save([...releaseMovements, ...saleMovements]);
   }
 }

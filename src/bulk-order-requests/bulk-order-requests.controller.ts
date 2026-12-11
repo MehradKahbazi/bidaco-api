@@ -5,6 +5,7 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   UploadedFile,
   UseInterceptors,
@@ -311,5 +312,34 @@ export class BulkOrderRequestsController {
 
       throw error;
     }
+  }
+
+  /**
+   * Cancels a bulk order request owned by the authenticated customer.
+   *
+   * @param customerId - Identifier of the authenticated customer.
+   * @param requestId - Identifier of the request to cancel.
+   * @returns The cancelled bulk order request.
+   *
+   * @remarks
+   * Only requests awaiting payment can be cancelled.
+   * Outstanding inventory reservations are released transactionally.
+   */
+  @Patch(':requestId/cancel')
+  @ApiOperation({ summary: 'Cancel my bulk order request' })
+  @ApiParam({
+    name: 'requestId',
+    type: Number,
+    description: 'Bulk order request identifier.',
+  })
+  @ApiOkResponse({
+    description: 'Bulk order request cancelled successfully.',
+    type: BulkOrderRequest,
+  })
+  cancel(
+    @CurrentUser('sub') customerId: number,
+    @Param('requestId', ParseIntPipe) requestId: number,
+  ) {
+    return this.bulkOrderRequestsService.cancel(customerId, requestId);
   }
 }
