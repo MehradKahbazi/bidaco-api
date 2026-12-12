@@ -11,17 +11,21 @@ import { CouponProduct } from './entities/coupon-product.entity';
 import { CouponCategory } from './entities/coupon-category.entity';
 import { CouponUsage } from './entities/coupon-usage.entity';
 
+import { DiscountsController } from './discounts.controller';
 import { AdminDiscountsController } from './admin-discounts.controller';
-import { AdminDiscountsService } from './admin-discounts.service';
+
 import { DiscountsService } from './discounts.service';
+import { AdminDiscountsService } from './admin-discounts.service';
 
 /**
  * Registers coupon management and transactional discount operations.
  *
  * @remarks
- * Provides administrative coupon management and the service used by
- * checkout and order processing to validate, reserve, consume, and
- * release coupon usage.
+ * Provides customer-facing coupon validation, administrative coupon
+ * management, and transactional coupon usage operations.
+ *
+ * DiscountsService is exported for order creation, payment confirmation,
+ * and order cancellation workflows.
  */
 @Module({
   imports: [
@@ -36,8 +40,8 @@ import { DiscountsService } from './discounts.service';
       User,
     ]),
   ],
-  controllers: [AdminDiscountsController],
-  providers: [AdminDiscountsService, DiscountsService],
+  controllers: [DiscountsController, AdminDiscountsController],
+  providers: [DiscountsService, AdminDiscountsService],
   exports: [TypeOrmModule, DiscountsService],
 })
 export class DiscountsModule {}

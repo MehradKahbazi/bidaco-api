@@ -1,18 +1,122 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { EntityManager } from 'typeorm';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { DataSource, EntityManager } from 'typeorm';
 
+import { Cart } from '../cart/entities/cart.entity';
 import { CartItem } from '../cart/entities/cart-item.entity';
+
 import { Coupon } from './entities/coupon.entity';
 import { CouponUsage } from './entities/coupon-usage.entity';
+
 import { CouponType } from './enums/coupon-type.enum';
 import { CouponUsageStatus } from './enums/coupon-usage-status.enum';
 
 /**
- * Provides transactional coupon validation, discount calculation,
- * reservation, consumption, and release operations.
+ * Provides coupon validation, discount calculation, reservation,
+ * consumption, and release operations.
+ *
+ * @remarks
+ * Coupon usage reservations are created inside the order transaction.
+ * Preview validation never reserves or consumes coupon usage.
  */
 @Injectable()
 export class DiscountsService {
+  /**
+   * Creates the discounts service.
+   *
+   * @param dataSource - TypeORM data source.
+   */
+  constructor(private readonly dataSource: DataSource) {}
+
+  /**
+   * Validates a coupon against the authenticated customer's online cart.
+   *
+   * @param userId - Authenticated customer identifier.
+   * @param code - Coupon code entered by the customer.
+   * @returns Coupon information and calculated discount preview.
+   * @throws NotFoundException If the customer cart does not exist.
+   * @throws BadRequestException If the coupon or cart is not eligible.
+   *
+   * @remarks
+   * This operation is read-only and does not create a coupon usage record.
+   * The coupon must be validated again when the order is created.
+   */
+  async validateForCart(
+    userId: number,
+    code: string,
+  ): Promise<{
+    couponId: number;
+    couponCode: string;
+    type: CouponType;
+    value: string;
+    subtotal: string;
+    eligibleSubtotal: string;
+    discountAmount: string;
+    subtotalAfterDiscount: string;
+  }> {
+    const normalizedCode = code.trim().toUpperCase();
+
+    const cart = await this.dataSource
+      .getRepository(Cart)
+      .createQueryBuilder('cart')
+      .innerJoin('cart.user', 'user')
+      .where('user.id = :userId', { userId })
+      .getOne();
+
+    if (!cart) {
+      throw new NotFoundException('Cart not found.');
+    }
+
+    const cartItems = await this.dataSource
+      .getRepository(CartItem)
+      .createQueryBuilder('cartItem')
+      .innerJoin('cartItem.cart', 'cart')
+      .innerJoinAndSelect('cartItem.variant', 'variant')
+      .innerJoinAndSelect('variant.product', 'product')
+      .leftJoinAndSelect('product.categories', 'category')
+      .where('cart.id = :cartId', { cartId: cart.id })
+      .orderBy('cartItem.id', 'ASC')
+      .getMany();
+
+    const onlineItems = cartItems.filter(
+      (item) => item.quantity <= item.variant.maxOnlineOrderQuantity,
+    );
+
+    if (onlineItems.length === 0) {
+      throw new BadRequestException(
+        'Your cart does not contain any items eligible for online ordering.',
+      );
+    }
+
+    const subtotal = this.calculateSubtotal(onlineItems);
+
+    const result = await this.calculateCouponDiscount(
+      this.dataSource.manager,
+      userId,
+      normalizedCode,
+      onlineItems,
+      subtotal,
+      false,
+    );
+
+    const discountAmount = BigInt(result.discountAmount);
+    const subtotalAfterDiscount = BigInt(subtotal) - discountAmount;
+
+    return {
+      couponId: result.coupon.id,
+      couponCode: result.coupon.code,
+      type: result.coupon.type,
+      value: result.coupon.value,
+      subtotal,
+      eligibleSubtotal: result.eligibleSubtotal,
+      discountAmount: result.discountAmount,
+      subtotalAfterDiscount: subtotalAfterDiscount.toString(),
+    };
+  }
+
   /**
    * Reserves a coupon for an order and calculates its discount.
    *
@@ -23,6 +127,11 @@ export class DiscountsService {
    * @param items - Online-eligible cart items.
    * @param subtotal - Complete online order subtotal.
    * @returns Coupon snapshot and calculated discount amount.
+   *
+   * @remarks
+   * The coupon row is locked before checking usage limits.
+   * This serializes reservations for the same coupon and prevents
+   * concurrent requests from exceeding global or per-user limits.
    */
   async reserveForOrder(
     manager: EntityManager,
@@ -44,17 +153,75 @@ export class DiscountsService {
       };
     }
 
-    const normalizedCode = code.trim().toUpperCase();
+    const result = await this.calculateCouponDiscount(
+      manager,
+      userId,
+      code.trim().toUpperCase(),
+      items,
+      subtotal,
+      true,
+    );
 
-    const coupon = await manager
+    const usageRepository = manager.getRepository(CouponUsage);
+
+    const usage = usageRepository.create({
+      couponId: result.coupon.id,
+      orderId,
+      userId,
+      discountAmount: result.discountAmount,
+      status: CouponUsageStatus.RESERVED,
+    });
+
+    await usageRepository.save(usage);
+
+    result.coupon.usedCount += 1;
+
+    await manager.getRepository(Coupon).save(result.coupon);
+
+    return {
+      couponId: result.coupon.id,
+      couponCode: result.coupon.code,
+      discountAmount: result.discountAmount,
+    };
+  }
+
+  /**
+   * Calculates and validates a coupon for a set of cart items.
+   *
+   * @param manager - Entity manager used for database queries.
+   * @param userId - Authenticated customer identifier.
+   * @param code - Normalized coupon code.
+   * @param items - Online-eligible cart items with product categories loaded.
+   * @param subtotal - Complete online order subtotal.
+   * @param lockCoupon - Whether to acquire a write lock on the coupon row.
+   * @returns Validated coupon and calculated discount information.
+   * @throws BadRequestException If coupon conditions are not satisfied.
+   */
+  private async calculateCouponDiscount(
+    manager: EntityManager,
+    userId: number,
+    code: string,
+    items: CartItem[],
+    subtotal: string,
+    lockCoupon: boolean,
+  ): Promise<{
+    coupon: Coupon;
+    eligibleSubtotal: string;
+    discountAmount: string;
+  }> {
+    const couponQuery = manager
       .getRepository(Coupon)
       .createQueryBuilder('coupon')
       .leftJoinAndSelect('coupon.couponProducts', 'couponProduct')
       .leftJoinAndSelect('coupon.couponCategories', 'couponCategory')
-      .where('coupon.code = :code', { code: normalizedCode })
-      .andWhere('coupon.active = :active', { active: true })
-      .setLock('pessimistic_write')
-      .getOne();
+      .where('coupon.code = :code', { code })
+      .andWhere('coupon.active = :active', { active: true });
+
+    if (lockCoupon) {
+      couponQuery.setLock('pessimistic_write');
+    }
+
+    const coupon = await couponQuery.getOne();
 
     if (!coupon) {
       throw new BadRequestException(
@@ -86,7 +253,7 @@ export class DiscountsService {
     }
 
     if (coupon.perUserLimit !== null) {
-      const activeCustomerUsageCount = await manager
+      const customerUsageCount = await manager
         .getRepository(CouponUsage)
         .createQueryBuilder('usage')
         .where('usage.couponId = :couponId', {
@@ -98,7 +265,7 @@ export class DiscountsService {
         })
         .getCount();
 
-      if (activeCustomerUsageCount >= coupon.perUserLimit) {
+      if (customerUsageCount >= coupon.perUserLimit) {
         throw new BadRequestException(
           'You have already reached the usage limit for this coupon.',
         );
@@ -135,13 +302,10 @@ export class DiscountsService {
       );
     }
 
-    const eligibleSubtotal = eligibleItems.reduce(
-      (total, item) =>
-        total + BigInt(item.variant.price) * BigInt(item.quantity),
-      0n,
-    );
+    const eligibleSubtotal = this.calculateSubtotal(eligibleItems);
+    const eligibleAmount = BigInt(eligibleSubtotal);
 
-    if (eligibleSubtotal <= 0n) {
+    if (eligibleAmount <= 0n) {
       throw new BadRequestException(
         'The eligible order amount must be greater than zero.',
       );
@@ -149,47 +313,49 @@ export class DiscountsService {
 
     let discountAmount =
       coupon.type === CouponType.PERCENTAGE
-        ? (eligibleSubtotal * BigInt(coupon.value)) / 100n
+        ? (eligibleAmount * BigInt(coupon.value)) / 100n
         : BigInt(coupon.value);
 
     if (
       coupon.type === CouponType.PERCENTAGE &&
       coupon.maxDiscountAmount !== null
     ) {
-      discountAmount = [
-        discountAmount,
-        BigInt(coupon.maxDiscountAmount),
-      ].reduce((first, second) => (first < second ? first : second));
+      const maximumDiscount = BigInt(coupon.maxDiscountAmount);
+
+      if (discountAmount > maximumDiscount) {
+        discountAmount = maximumDiscount;
+      }
     }
 
-    if (discountAmount > eligibleSubtotal) {
-      discountAmount = eligibleSubtotal;
+    if (discountAmount > eligibleAmount) {
+      discountAmount = eligibleAmount;
     }
 
     if (discountAmount <= 0n) {
       throw new BadRequestException('The calculated coupon discount is zero.');
     }
 
-    const usageRepository = manager.getRepository(CouponUsage);
-
-    const usage = usageRepository.create({
-      couponId: coupon.id,
-      orderId,
-      userId,
-      discountAmount: discountAmount.toString(),
-      status: CouponUsageStatus.RESERVED,
-    });
-
-    await usageRepository.save(usage);
-
-    coupon.usedCount += 1;
-    await manager.getRepository(Coupon).save(coupon);
-
     return {
-      couponId: coupon.id,
-      couponCode: coupon.code,
+      coupon,
+      eligibleSubtotal,
       discountAmount: discountAmount.toString(),
     };
+  }
+
+  /**
+   * Calculates the subtotal of cart items using integer arithmetic.
+   *
+   * @param items - Cart items whose variant prices and quantities are used.
+   * @returns Subtotal represented as a decimal integer string.
+   */
+  private calculateSubtotal(items: CartItem[]): string {
+    return items
+      .reduce(
+        (total, item) =>
+          total + BigInt(item.variant.price) * BigInt(item.quantity),
+        0n,
+      )
+      .toString();
   }
 
   /**
@@ -225,6 +391,7 @@ export class DiscountsService {
    * @param manager - Active database transaction manager.
    * @param orderId - Canceled order identifier.
    * @returns Resolves after releasing the reservation.
+   * @throws BadRequestException If the associated coupon cannot be found.
    */
   async releaseReservation(
     manager: EntityManager,
