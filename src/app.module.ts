@@ -33,6 +33,7 @@ import { BulkOrderRequestsModule } from './bulk-order-requests/bulk-order-reques
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { ShippingModule } from './shipping/shipping.module';
+import { DiscountsModule } from './discounts/discounts.module';
 
 /**
  * Root application module.
@@ -132,7 +133,8 @@ import { ShippingModule } from './shipping/shipping.module';
      * These modules provide the core functionality required to manage the
      * product catalog, its classification, product characteristics, brands,
      * physical inventory, customer shopping carts, bulk order requests,
-     * regular customer orders, shipping methods, and payment processing.
+     * regular customer orders, shipping methods, discount coupons, and
+     * payment processing.
      *
      * CategoriesModule:
      * Manages the hierarchical category structure used to organize products.
@@ -205,6 +207,22 @@ import { ShippingModule } from './shipping/shipping.module';
      * Shipment records track delivery progress, including preparation,
      * shipment, delivery status, and tracking information.
      *
+     * DiscountsModule:
+     * Manages discount coupons and their eligibility rules.
+     * Supports percentage-based and fixed-amount discounts, minimum order
+     * requirements, maximum discount amounts, usage limits, and validity
+     * periods.
+     *
+     * Coupons can optionally be restricted to selected products or
+     * categories, allowing administrators to define targeted promotions.
+     * Administrative coupon management operations are protected by
+     * dedicated discount permissions.
+     *
+     * Coupon validation and discount calculation are performed on the
+     * server to prevent customers from manipulating discount amounts.
+     * Coupon usage is tracked against customer orders to enforce global
+     * and per-customer usage limits.
+     *
      * BulkOrderRequestsModule:
      * Manages customer requests for purchasing product quantities that
      * exceed the maximum online order limit of individual product variants.
@@ -242,6 +260,7 @@ import { ShippingModule } from './shipping/shipping.module';
     OrdersModule,
     PaymentsModule,
     ShippingModule,
+    DiscountsModule,
     BulkOrderRequestsModule,
     AttributesModule,
     BrandsModule,
