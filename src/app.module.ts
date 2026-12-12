@@ -32,6 +32,7 @@ import { User } from './users/entities';
 import { BulkOrderRequestsModule } from './bulk-order-requests/bulk-order-requests.module';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
+import { ShippingModule } from './shipping/shipping.module';
 
 /**
  * Root application module.
@@ -131,7 +132,7 @@ import { PaymentsModule } from './payments/payments.module';
      * These modules provide the core functionality required to manage the
      * product catalog, its classification, product characteristics, brands,
      * physical inventory, customer shopping carts, bulk order requests,
-     * regular customer orders, and payment processing.
+     * regular customer orders, shipping methods, and payment processing.
      *
      * CategoriesModule:
      * Manages the hierarchical category structure used to organize products.
@@ -194,6 +195,16 @@ import { PaymentsModule } from './payments/payments.module';
      * Gateway-specific integrations can be added independently without
      * changing the core payment lifecycle.
      *
+     * ShippingModule:
+     * Manages shipping methods and their associated delivery costs.
+     * Provides administrative operations for creating, retrieving,
+     * updating, activating, deactivating, and removing shipping methods.
+     *
+     * Shipping methods are used during checkout to calculate delivery costs
+     * and are associated with customer orders and their shipments.
+     * Shipment records track delivery progress, including preparation,
+     * shipment, delivery status, and tracking information.
+     *
      * BulkOrderRequestsModule:
      * Manages customer requests for purchasing product quantities that
      * exceed the maximum online order limit of individual product variants.
@@ -230,6 +241,7 @@ import { PaymentsModule } from './payments/payments.module';
     CartModule,
     OrdersModule,
     PaymentsModule,
+    ShippingModule,
     BulkOrderRequestsModule,
     AttributesModule,
     BrandsModule,
