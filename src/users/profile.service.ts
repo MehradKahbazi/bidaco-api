@@ -1,10 +1,6 @@
-import {
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { QueryFailedError, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 
 import { User } from './entities/user.entity';
 import { UpdateOwnProfileDto } from './dto/update-own-profile.dto';
@@ -13,11 +9,9 @@ import { UpdateOwnProfileDto } from './dto/update-own-profile.dto';
  * Provides customer self-profile operations.
  *
  * @remarks
- * This service allows an authenticated user to update only their own
- * permitted profile fields. Administrative properties such as role and
- * account status cannot be modified through this service.
- *
- * Unique mobile and email constraints are enforced by the database.
+ * Authenticated users can update only their own permitted profile fields.
+ * Contact information and administrative properties cannot be modified
+ * through this service.
  *
  * @see User
  * @see UpdateOwnProfileDto
@@ -33,11 +27,9 @@ export class ProfileService {
    * Updates the profile of the authenticated user.
    *
    * @param userId - ID of the authenticated user.
-   * @param dto - Profile fields to update.
+   * @param dto - Editable profile fields.
    * @returns Updated user profile.
-   *
    * @throws NotFoundException If the user does not exist.
-   * @throws ConflictException If mobile or email is already used by another user.
    */
   async updateOwnProfile(
     userId: number,
@@ -59,27 +51,9 @@ export class ProfileService {
       user.lastName = dto.lastName;
     }
 
-    if (dto.mobile !== undefined) {
-      user.mobile = dto.mobile;
-    }
+    const updatedUser = await this.userRepository.save(user);
 
-    if (dto.email !== undefined) {
-      user.email = dto.email;
-    }
-
-    try {
-      const updatedUser = await this.userRepository.save(user);
-
-      return this.serializeUser(updatedUser);
-    } catch (error) {
-      if (this.isUniqueConstraintViolation(error)) {
-        throw new ConflictException(
-          'این شماره موبایل یا ایمیل قبلاً توسط کاربر دیگری ثبت شده است',
-        );
-      }
-
-      throw error;
-    }
+    return this.serializeUser(updatedUser);
   }
 
   /**
@@ -103,24 +77,5 @@ export class ProfileService {
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
-  }
-
-  /**
-   * Checks whether a database error represents a unique constraint violation.
-   *
-   * @param error - Error thrown by TypeORM or the database driver.
-   * @returns Whether the error is a MySQL duplicate-entry error.
-   */
-  private isUniqueConstraintViolation(error: unknown): boolean {
-    if (!(error instanceof QueryFailedError)) {
-      return false;
-    }
-
-    const driverError = error.driverError as {
-      code?: string;
-      errno?: number;
-    };
-
-    return driverError.code === 'ER_DUP_ENTRY' || driverError.errno === 1062;
   }
 }

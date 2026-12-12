@@ -10,12 +10,8 @@ import { UpdateOwnProfileDto } from './dto/update-own-profile.dto';
  * Provides endpoints for authenticated users to manage their own profiles.
  *
  * @remarks
- * This controller is intentionally separate from UsersController.
- * It does not apply the ADMIN role restriction used by administrative
- * user-management endpoints.
- *
- * Authentication is still required through the application's
- * authentication guards and CurrentUser decorator.
+ * This controller is separate from administrative user-management endpoints.
+ * It allows users to update only their own permitted profile fields.
  *
  * @see ProfileService
  */
@@ -26,15 +22,10 @@ export class ProfileController {
   constructor(private readonly profileService: ProfileService) {}
 
   /**
-   * Updates the authenticated user's profile.
-   *
-   * @remarks
-   * The user ID is extracted from the authenticated request.
-   * Clients cannot specify or override the target user ID.
+   * Updates the authenticated user's editable profile information.
    *
    * @param userId - ID of the authenticated user.
-   * @param dto - Profile fields to update.
-   *
+   * @param dto - Editable profile fields.
    * @returns Updated user profile.
    *
    * @example
@@ -42,15 +33,14 @@ export class ProfileController {
    *
    * {
    *   "firstName": "Mehrad",
-   *   "lastName": "Kahbazi",
-   *   "email": "mehrad@example.com"
+   *   "lastName": "Kahbazi"
    * }
    */
   @Patch('me')
   @ApiOperation({
     summary: 'Update the authenticated user profile',
     description:
-      'Updates the first name, last name, and email of the authenticated user.',
+      'Updates the first and last name. Mobile and email changes require a separate verification process.',
   })
   updateOwnProfile(
     @CurrentUser('sub') userId: number,
