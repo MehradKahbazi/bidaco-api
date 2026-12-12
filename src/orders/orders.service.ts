@@ -25,6 +25,7 @@ import { ShippingMethod } from '../shipping/entities/shipping-method.entity';
 import { ShipmentStatus } from '../shipping/enums/shipment-status.enum';
 import { OrderShipment } from '../shipping/entities/order-shipment.entity';
 import { CheckoutPurchaseMode } from '../common/enums/checkout-purchase-mode.enum';
+import { DiscountsService } from '../discounts/discounts.service';
 
 /**
  * Handles customer order creation and inventory reservation.
@@ -44,17 +45,22 @@ export class OrdersService {
      * and inventory repositories.
      */
     private readonly dataSource: DataSource,
+
+    /**
+     * Provides transactional coupon reservation and lifecycle operations.
+     */
+    private readonly discountsService: DiscountsService,
   ) {}
 
   /**
    * Confirms an order after a successful payment.
    *
    * This method must be called with the EntityManager of the active
-   * payment transaction. The order update is therefore committed or
-   * rolled back together with the associated payment update.
+   * payment transaction. The order and coupon usage are therefore
+   * updated atomically.
    *
-   * @param manager Active transaction entity manager.
-   * @param orderId Order identifier.
+   * @param manager - Active transaction entity manager.
+   * @param orderId - Order identifier.
    * @returns The confirmed order.
    * @throws NotFoundException If the order does not exist.
    * @throws ConflictException If the order is not pending.
@@ -84,45 +90,37 @@ export class OrdersService {
     order.status = OrderStatus.CONFIRMED;
     order.confirmedAt = new Date();
 
-    return orderRepository.save(order);
+    const savedOrder = await orderRepository.save(order);
+
+    await this.discountsService.consumeReservation(manager, order.id);
+
+    return savedOrder;
   }
 
   /**
    * Creates an online order from eligible items in the customer's cart.
    *
-   * @param userId Authenticated customer's identifier.
-   * @param dto Address, shipping method, purchase mode, idempotency data,
-   * and optional note.
+   * @param userId - Authenticated customer's identifier.
+   * @param dto - Checkout address, shipping method, coupon, and idempotency data.
    * @returns Created order with items, address snapshot, and shipment.
    * @throws NotFoundException If the customer or delivery address is unavailable.
-   * @throws BadRequestException If the cart, shipping method, or order is invalid.
+   * @throws BadRequestException If the cart, shipping method, coupon, or order is invalid.
    * @throws ConflictException If the idempotency payload or cart has changed.
    *
    * @remarks
-   * Only SPLIT mode can create an online order.
-   * ALL_BULK must be processed through the bulk order request workflow.
-   *
-   * The selected saved address ID is stored on the order record.
-   * An immutable shipping address snapshot is also created.
-   *
-   * Order creation, shipment creation, inventory reservation, and cart updates
-   * are committed as one database transaction.
-   *
-   * In SPLIT mode, cart items exceeding their variant's online limit remain
-   * in the cart for the separate bulk order request workflow.
+   * Order creation, coupon reservation, shipment creation, inventory
+   * reservation, and cart updates are committed as one transaction.
    */
   async createOrder(userId: number, dto: CreateOrderDto): Promise<Order> {
     const purchaseMode = dto.purchaseMode ?? CheckoutPurchaseMode.SPLIT;
 
-    /**
-     * ALL_BULK must never create an online order.
-     * The complete cart is handled by BulkOrderRequestsService.create.
-     */
     if (purchaseMode === CheckoutPurchaseMode.ALL_BULK) {
       throw new BadRequestException(
         'Online order creation is not available in all-bulk checkout mode. Please submit a bulk order request instead.',
       );
     }
+
+    const couponCode = dto.couponCode?.trim().toUpperCase() || null;
 
     const payloadHash = createHash('sha256')
       .update(
@@ -131,6 +129,7 @@ export class OrdersService {
           addressId: dto.addressId,
           shippingMethodId: dto.shippingMethodId,
           customerNote: dto.customerNote?.trim() || null,
+          couponCode,
           cartFingerprint: dto.cartFingerprint.toLowerCase(),
         }),
       )
@@ -149,11 +148,7 @@ export class OrdersService {
       }
 
       /**
-       * Idempotency must be checked before validating the current address,
-       * shipping method, or cart state.
-       *
-       * A successful previous request may already have consumed cart items,
-       * and its shipping method may have been deactivated afterward.
+       * Return a previous successful checkout before reading the current cart.
        */
       const existingOrder = await manager.getRepository(Order).findOne({
         where: {
@@ -180,9 +175,6 @@ export class OrdersService {
         return existingOrder;
       }
 
-      /**
-       * Lock and validate the selected shipping method.
-       */
       const shippingMethod = await manager
         .getRepository(ShippingMethod)
         .createQueryBuilder('shippingMethod')
@@ -216,11 +208,6 @@ export class OrdersService {
         throw new BadRequestException('Your cart is empty.');
       }
 
-      /**
-       * SPLIT mode preserves the existing checkout behavior:
-       * only items within their online purchase limit become online orders.
-       * Above-limit items remain in the cart for bulk request submission.
-       */
       const onlineItems = cartItems.filter(
         (item) => item.quantity <= item.variant.maxOnlineOrderQuantity,
       );
@@ -239,9 +226,6 @@ export class OrdersService {
         );
       }
 
-      /**
-       * The address must be a saved address owned by this customer.
-       */
       const address = await this.findCustomerAddress(
         manager,
         userId,
@@ -256,11 +240,12 @@ export class OrdersService {
       );
 
       const subtotal = this.calculateSubtotal(onlineItems);
-      const totalAmount = (BigInt(subtotal) + shippingAmount).toString();
+      const subtotalAmount = BigInt(subtotal);
+      const totalBeforeDiscount = subtotalAmount + shippingAmount;
 
       const orderRepository = manager.getRepository(Order);
 
-      const order: Order = orderRepository.create({
+      const order = orderRepository.create({
         orderNumber: this.generateOrderNumber(),
         idempotencyKey: dto.idempotencyKey,
         idempotencyPayloadHash: payloadHash,
@@ -271,11 +256,57 @@ export class OrdersService {
         subtotal,
         shippingAmount: shippingAmount.toString(),
         discountAmount: '0',
-        totalAmount,
+        totalAmount: totalBeforeDiscount.toString(),
+        couponId: null,
+        couponCode: null,
         note: dto.customerNote?.trim() || null,
       });
 
-      const savedOrder: Order = await orderRepository.save(order);
+      const savedOrder = await orderRepository.save(order);
+
+      /**
+       * Coupon validation, discount calculation, and usage reservation
+       * happen inside the same transaction as order creation.
+       */
+      const couponResult = await this.discountsService.reserveForOrder(
+        manager,
+        userId,
+        savedOrder.id,
+        couponCode ?? undefined,
+        onlineItems,
+        subtotal,
+      );
+
+      const discountAmount = BigInt(couponResult.discountAmount);
+      const finalTotal = totalBeforeDiscount - discountAmount;
+
+      if (finalTotal < 0n) {
+        throw new BadRequestException(
+          'The calculated discount cannot exceed the order total.',
+        );
+      }
+
+      savedOrder.couponId = couponResult.couponId;
+      savedOrder.couponCode = couponResult.couponCode;
+      savedOrder.discountAmount = couponResult.discountAmount;
+      savedOrder.totalAmount = finalTotal.toString();
+
+      /**
+       * Zero-total orders do not require a payment attempt.
+       * They are confirmed directly and their coupon usage is consumed.
+       */
+      const isFreeOrder = finalTotal === 0n;
+
+      if (isFreeOrder) {
+        savedOrder.status = OrderStatus.CONFIRMED;
+        savedOrder.confirmedAt = new Date();
+      }
+
+      await orderRepository.save(savedOrder);
+
+      if (isFreeOrder) {
+        await this.discountsService.consumeReservation(manager, savedOrder.id);
+      }
 
       const orderItemRepository = manager.getRepository(OrderItem);
 
@@ -299,13 +330,8 @@ export class OrdersService {
         });
       });
 
-      const savedItems: OrderItem[] =
-        await orderItemRepository.save(orderItems);
+      const savedItems = await orderItemRepository.save(orderItems);
 
-      /**
-       * Preserve the immutable address snapshot.
-       * The direct address relation above stores the original saved address ID.
-       */
       const shippingAddressRepository =
         manager.getRepository(OrderShippingAddress);
 
@@ -319,13 +345,9 @@ export class OrdersService {
         address: address.address,
       });
 
-      const savedShippingAddress: OrderShippingAddress =
+      const savedShippingAddress =
         await shippingAddressRepository.save(shippingAddress);
 
-      /**
-       * The shipping method remains associated with the order through
-       * the existing OrderShipment relation.
-       */
       const shipmentRepository = manager.getRepository(OrderShipment);
 
       const shipment = shipmentRepository.create({
@@ -342,8 +364,8 @@ export class OrdersService {
       await this.reserveInventory(manager, savedOrder.id, allocations);
 
       /**
-       * Remove only the items included in the online order.
-       * Above-limit items remain available for the bulk request workflow.
+       * Only online-eligible items are removed.
+       * Above-limit cart items remain available for bulk ordering.
        */
       await manager
         .getRepository(CartItem)
@@ -412,14 +434,12 @@ export class OrdersService {
   }
 
   /**
-   * Loads and locks cart items together with their product variants.
-   *
-   * Product information is loaded to validate publication status and
-   * create immutable order item snapshots.
+   * Loads and locks cart items together with their product variants,
+   * products, and product categories.
    *
    * @param manager - Active transaction entity manager.
    * @param cartId - Customer cart identifier.
-   * @returns Locked cart items with variant and product relations.
+   * @returns Locked cart items with all relations required by checkout.
    */
   private async lockCartItems(
     manager: EntityManager,
@@ -431,6 +451,7 @@ export class OrdersService {
       .innerJoin('cartItem.cart', 'cart')
       .innerJoinAndSelect('cartItem.variant', 'variant')
       .innerJoinAndSelect('variant.product', 'product')
+      .leftJoinAndSelect('product.categories', 'category')
       .where('cart.id = :cartId', { cartId })
       .orderBy('cartItem.id', 'ASC')
       .setLock('pessimistic_write')
@@ -709,7 +730,7 @@ export class OrdersService {
   }
 
   /**
-   * Cancels a pending order and releases its reserved inventory.
+   * Cancels a pending order and releases its reserved inventory and coupon.
    *
    * @param userId - Authenticated customer's identifier.
    * @param orderId - Identifier of the order to cancel.
@@ -719,8 +740,11 @@ export class OrdersService {
    *
    * @remarks
    * The order row is locked during the transaction to prevent concurrent
-   * cancellation and duplicate inventory release operations.
+   * cancellation and duplicate inventory or coupon release operations.
    * Paid orders must follow the payment and refund workflow.
+   *
+   * Inventory reservations, shipment cancellation, coupon release,
+   * and order status updates are committed atomically.
    */
   async cancelOrder(userId: number, orderId: number): Promise<Order> {
     return this.dataSource.transaction(async (manager): Promise<Order> => {
@@ -746,6 +770,8 @@ export class OrdersService {
       await this.releaseReservedInventory(manager, order.id);
       await this.cancelOrderShipments(manager, order.id);
 
+      await this.discountsService.releaseReservation(manager, order.id);
+
       order.status = OrderStatus.CANCELED;
       order.canceledAt = new Date();
 
@@ -756,9 +782,10 @@ export class OrdersService {
   /**
    * Cancels a pending order through an administrative operation.
    *
-   * The order row is locked before checking its status. Reserved inventory
-   * is released and shipment records are canceled inside the same transaction,
-   * ensuring that all cancellation operations either succeed or roll back.
+   * The order row is locked before checking its status. Reserved inventory,
+   * shipment records, and coupon reservations are released inside the same
+   * transaction, ensuring that all cancellation operations either succeed
+   * or roll back.
    *
    * @param orderId - Order identifier.
    * @returns The canceled order.
@@ -766,7 +793,7 @@ export class OrdersService {
    * @throws ConflictException When the order is not pending.
    */
   async cancelOrderByAdmin(orderId: number): Promise<Order> {
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction(async (manager): Promise<Order> => {
       const orderRepository = manager.getRepository(Order);
 
       const order = await orderRepository
@@ -785,6 +812,8 @@ export class OrdersService {
 
       await this.releaseReservedInventory(manager, order.id);
       await this.cancelOrderShipments(manager, order.id);
+
+      await this.discountsService.releaseReservation(manager, order.id);
 
       order.status = OrderStatus.CANCELED;
       order.canceledAt = new Date();

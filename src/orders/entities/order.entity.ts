@@ -18,6 +18,7 @@ import { OrderStatus } from '../enums/order-status.enum';
 import { OrderItem } from './order-item.entity';
 import { OrderShippingAddress } from './order-shipping-address.entity';
 import { Address } from '../../users/entities';
+import { Coupon } from '../../discounts/entities/coupon.entity';
 
 /**
  * Represents a customer's order and its complete purchasing lifecycle.
@@ -69,6 +70,41 @@ export class Order extends AppBaseEntity {
     nullable: true,
   })
   addressId!: number | null;
+
+  /**
+   * Identifier of the coupon applied to this order.
+   *
+   * Nullable when the customer checks out without a coupon.
+   */
+  @Column({
+    name: 'coupon_id',
+    type: 'int',
+    nullable: true,
+  })
+  couponId!: number | null;
+
+  /**
+   * Coupon associated with this order.
+   *
+   * The coupon relation is retained for historical order reporting.
+   */
+  @ManyToOne(() => Coupon, {
+    nullable: true,
+    onDelete: 'RESTRICT',
+  })
+  @JoinColumn({ name: 'coupon_id' })
+  coupon!: Coupon | null;
+
+  /**
+   * Immutable coupon code snapshot captured during checkout.
+   */
+  @Column({
+    name: 'coupon_code',
+    type: 'varchar',
+    length: 80,
+    nullable: true,
+  })
+  couponCode!: string | null;
 
   /**
    * Saved customer address selected when this order was created.

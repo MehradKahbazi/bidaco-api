@@ -78,6 +78,21 @@ export class CreateOrderDto {
   shippingMethodId: number;
 
   /**
+   * Optional coupon code submitted during checkout.
+   *
+   * The backend validates the coupon and calculates the discount.
+   * Client-supplied discount amounts are never accepted.
+   */
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() || undefined : value,
+  )
+  @IsString()
+  @MaxLength(80)
+  @Matches(/^[A-Z0-9_-]+$/)
+  couponCode?: string;
+
+  /**
    * Optional note provided by the customer for this order.
    */
   @IsOptional()

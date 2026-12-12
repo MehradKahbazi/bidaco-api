@@ -12,6 +12,7 @@ import { InventoryMovement } from '../inventory/entities/inventory-movement.enti
 import { Warehouse } from '../inventory/entities/warehouse.entity';
 import { ShippingMethod } from '../shipping/entities/shipping-method.entity';
 import { OrderShipment } from '../shipping/entities/order-shipment.entity';
+import { DiscountsModule } from '../discounts/discounts.module';
 
 import { Order } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
@@ -31,6 +32,9 @@ import { AdminOrdersUpdateService } from './admin-orders/admin-orders-update.ser
  * OrdersService available to other application modules when needed.
  * Shipping entities are registered here because online order creation
  * creates its shipment record within the same database transaction.
+ *
+ * DiscountsModule provides coupon reservation and release operations
+ * used during order creation, payment confirmation, and cancellation.
  */
 @Module({
   imports: [
@@ -50,6 +54,7 @@ import { AdminOrdersUpdateService } from './admin-orders/admin-orders-update.ser
       OrderItem,
       OrderShippingAddress,
     ]),
+    DiscountsModule,
   ],
   controllers: [OrdersController, AdminOrdersController],
   providers: [
