@@ -12,6 +12,7 @@ import { User } from './entities/user.entity';
 import { UserRole } from './enums/user-role.enum';
 import { UserStatus } from './enums/user-status.enum';
 import { AdminCustomersQueryDto } from './dto/admin-customers-query.dto';
+import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 
 /**
  * Provides read operations for administrative customer management.
@@ -302,5 +303,52 @@ export class AdminCustomersService {
     date.setUTCDate(date.getUTCDate() + 1);
 
     return date.toISOString().slice(0, 10);
+  }
+
+  /**
+   * Updates the status of a customer account.
+   *
+   * Only users with the CUSTOMER role can be modified through
+   * the administrative customer management endpoints.
+   *
+   * @param customerId Customer identifier.
+   * @param dto Requested account status.
+   * @returns Updated customer information.
+   * @throws NotFoundException When the customer does not exist.
+   */
+  async updateStatus(customerId: number, dto: UpdateUserStatusDto) {
+    await this.userRepository.update(
+      {
+        id: customerId,
+        role: UserRole.CUSTOMER,
+      },
+      {
+        status: dto.status,
+      },
+    );
+
+    const customer = await this.userRepository.findOne({
+      where: {
+        id: customerId,
+        role: UserRole.CUSTOMER,
+      },
+      select: {
+        id: true,
+        mobile: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+
+    if (!customer) {
+      throw new NotFoundException('Customer was not found.');
+    }
+
+    return customer;
   }
 }

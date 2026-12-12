@@ -1,14 +1,23 @@
-import { Controller, Get, Param, ParseIntPipe, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Query,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import { Roles } from '../common/decorators/roles.decorator';
 
 import { AdminCustomersService } from './admin-customers.service';
 import { AdminCustomersQueryDto } from './dto/admin-customers-query.dto';
+import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import { UserRole } from './enums/user-role.enum';
 
 /**
- * Exposes administrative customer listing and detail endpoints.
+ * Exposes administrative customer listing, detail, and status endpoints.
  *
  * All endpoints require an authenticated ADMIN account.
  */
@@ -41,5 +50,21 @@ export class AdminCustomersController {
   @ApiOperation({ summary: 'Get customer details and order history' })
   findById(@Param('id', ParseIntPipe) id: number) {
     return this.adminCustomersService.findById(id);
+  }
+
+  /**
+   * Updates the status of a customer account.
+   *
+   * @param id Customer identifier.
+   * @param dto Requested account status.
+   * @returns Updated customer information.
+   */
+  @Patch(':id/status')
+  @ApiOperation({ summary: 'Update customer account status' })
+  updateStatus(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateUserStatusDto,
+  ) {
+    return this.adminCustomersService.updateStatus(id, dto);
   }
 }
