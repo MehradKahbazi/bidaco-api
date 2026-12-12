@@ -6,6 +6,8 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
+import { BulkOrderRequest } from '../bulk-order-requests/entities/bulk-order-request.entity';
+
 import { OrderShipment } from './entities/order-shipment.entity';
 import { ShippingMethod } from './entities/shipping-method.entity';
 import { CreateShippingMethodDto } from './dto/create-shipping-method.dto';
@@ -14,9 +16,8 @@ import { UpdateShippingMethodDto } from './dto/update-shipping-method.dto';
 /**
  * Handles administrative shipping method management.
  *
- * Existing shipment records retain their original shipping method
- * references. Methods used by shipments cannot be deleted and should
- * instead be deactivated.
+ * Shipping methods referenced by existing shipments or bulk order requests
+ * cannot be deleted and should instead be deactivated.
  */
 @Injectable()
 export class AdminShippingMethodsService {
@@ -26,6 +27,9 @@ export class AdminShippingMethodsService {
 
     @InjectRepository(OrderShipment)
     private readonly shipmentRepository: Repository<OrderShipment>,
+
+    @InjectRepository(BulkOrderRequest)
+    private readonly bulkOrderRequestRepository: Repository<BulkOrderRequest>,
   ) {}
 
   /**
@@ -104,27 +108,37 @@ export class AdminShippingMethodsService {
   }
 
   /**
-   * Soft-deletes a shipping method that is not referenced by any shipment.
+   * Soft-deletes a shipping method only when no historical records reference it.
    *
-   * Methods used by existing shipments must be deactivated instead.
+   * Both active and soft-deleted shipments and bulk order requests are
+   * considered because their database relations remain in place.
    *
    * @param id - Shipping method identifier.
    * @returns Deletion confirmation.
    * @throws NotFoundException When the method does not exist.
-   * @throws ConflictException When existing shipments reference the method.
+   * @throws ConflictException When shipments or bulk requests reference it.
    */
   async remove(id: number): Promise<{ id: number; deleted: boolean }> {
     await this.findOne(id);
 
-    const shipmentCount = await this.shipmentRepository.count({
-      where: {
-        shippingMethod: { id },
-      },
-    });
+    const [shipmentCount, bulkRequestCount] = await Promise.all([
+      this.shipmentRepository.count({
+        where: {
+          shippingMethod: { id },
+        },
+        withDeleted: true,
+      }),
+      this.bulkOrderRequestRepository.count({
+        where: {
+          shippingMethodId: id,
+        },
+        withDeleted: true,
+      }),
+    ]);
 
-    if (shipmentCount > 0) {
+    if (shipmentCount > 0 || bulkRequestCount > 0) {
       throw new ConflictException(
-        'This shipping method is used by existing shipments. Deactivate it instead.',
+        'This shipping method is referenced by existing shipments or bulk order requests. Deactivate it instead.',
       );
     }
 
