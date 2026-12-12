@@ -1,6 +1,12 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, Repository } from 'typeorm';
+
+import { Order } from '../orders/entities/order.entity';
 
 import { User } from './entities/user.entity';
 import { UserRole } from './enums/user-role.enum';
@@ -17,6 +23,8 @@ export class AdminCustomersService {
   constructor(
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
+    @InjectRepository(Order)
+    private readonly orderRepository: Repository<Order>,
   ) {}
 
   /**
@@ -155,6 +163,120 @@ export class AdminCustomersService {
         total: totalCustomers,
         active: activeCustomers,
         blocked: blockedCustomers,
+      },
+    };
+  }
+
+  /**
+   * Retrieves one customer with saved addresses and order history.
+   *
+   * Sensitive authentication fields are excluded from the selected
+   * customer columns. Order information is limited to the fields
+   * required by the customer details page.
+   *
+   * @param customerId Customer identifier.
+   * @returns Customer profile, addresses, orders, and purchase statistics.
+   * @throws NotFoundException When the customer does not exist.
+   */
+  async findById(customerId: number) {
+    const customer = await this.userRepository
+      .createQueryBuilder('customer')
+      .leftJoinAndSelect('customer.addresses', 'address')
+      .select([
+        'customer.id',
+        'customer.firstName',
+        'customer.lastName',
+        'customer.mobile',
+        'customer.email',
+        'customer.status',
+        'customer.createdAt',
+        'customer.updatedAt',
+        'address.id',
+        'address.title',
+        'address.receiverName',
+        'address.mobile',
+        'address.province',
+        'address.city',
+        'address.postalCode',
+        'address.address',
+        'address.isDefault',
+      ])
+      .where('customer.id = :customerId', { customerId })
+      .andWhere('customer.role = :role', {
+        role: UserRole.CUSTOMER,
+      })
+      .getOne();
+
+    if (!customer) {
+      throw new NotFoundException('Customer was not found.');
+    }
+
+    const [orders, orderStats] = await Promise.all([
+      this.orderRepository
+        .createQueryBuilder('order')
+        .innerJoin('order.user', 'customer')
+        .select([
+          'order.id',
+          'order.orderNumber',
+          'order.status',
+          'order.subtotal',
+          'order.shippingAmount',
+          'order.discountAmount',
+          'order.totalAmount',
+          'order.createdAt',
+        ])
+        .where('customer.id = :customerId', { customerId })
+        .orderBy('order.createdAt', 'DESC')
+        .addOrderBy('order.id', 'DESC')
+        .getMany(),
+
+      this.orderRepository
+        .createQueryBuilder('order')
+        .innerJoin('order.user', 'customer')
+        .select('COUNT(order.id)', 'totalOrders')
+        .addSelect('COALESCE(SUM(order.totalAmount), 0)', 'totalSpent')
+        .where('customer.id = :customerId', { customerId })
+        .getRawOne<{
+          totalOrders: string;
+          totalSpent: string;
+        }>(),
+    ]);
+
+    return {
+      customer: {
+        id: customer.id,
+        firstName: customer.firstName,
+        lastName: customer.lastName,
+        mobile: customer.mobile,
+        email: customer.email,
+        status: customer.status,
+        createdAt: customer.createdAt,
+        updatedAt: customer.updatedAt,
+      },
+      addresses: customer.addresses.map((address) => ({
+        id: address.id,
+        title: address.title,
+        receiverName: address.receiverName,
+        mobile: address.mobile,
+        province: address.province,
+        city: address.city,
+        postalCode: address.postalCode,
+        address: address.address,
+        isDefault: address.isDefault,
+      })),
+      orders: orders.map((order) => ({
+        id: order.id,
+        orderNumber: order.orderNumber,
+        status: order.status,
+        subtotal: order.subtotal,
+        shippingAmount: order.shippingAmount,
+        discountAmount: order.discountAmount,
+        totalAmount: order.totalAmount,
+        createdAt: order.createdAt,
+      })),
+      stats: {
+        totalOrders: Number(orderStats?.totalOrders ?? 0),
+        totalSpent: orderStats?.totalSpent ?? '0',
       },
     };
   }

@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { AuthAccount } from '../auth/entities/auth-account.entity';
 import { UserPermission } from '../permissions/entities/user-permission.entity';
+import { Order } from '../orders/entities/order.entity';
 
 import { Address } from './entities/address.entity';
 import { User } from './entities/user.entity';
@@ -25,7 +26,13 @@ import { UsersService } from './users.service';
  */
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Address, AuthAccount, UserPermission]),
+    TypeOrmModule.forFeature([
+      User,
+      Address,
+      Order,
+      AuthAccount,
+      UserPermission,
+    ]),
   ],
   controllers: [
     UsersController,

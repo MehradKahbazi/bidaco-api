@@ -1,13 +1,14 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Param, ParseIntPipe, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import { Roles } from '../common/decorators/roles.decorator';
-import { UserRole } from './enums/user-role.enum';
-import { AdminCustomersQueryDto } from './dto/admin-customers-query.dto';
+
 import { AdminCustomersService } from './admin-customers.service';
+import { AdminCustomersQueryDto } from './dto/admin-customers-query.dto';
+import { UserRole } from './enums/user-role.enum';
 
 /**
- * Exposes administrative customer listing endpoints.
+ * Exposes administrative customer listing and detail endpoints.
  *
  * All endpoints require an authenticated ADMIN account.
  */
@@ -28,5 +29,17 @@ export class AdminCustomersController {
   @ApiOperation({ summary: 'Get paginated customers' })
   findPage(@Query() query: AdminCustomersQueryDto) {
     return this.adminCustomersService.findPage(query);
+  }
+
+  /**
+   * Retrieves one customer with addresses and order history.
+   *
+   * @param id Customer identifier from the route.
+   * @returns Customer profile, addresses, orders, and purchase statistics.
+   */
+  @Get(':id')
+  @ApiOperation({ summary: 'Get customer details and order history' })
+  findById(@Param('id', ParseIntPipe) id: number) {
+    return this.adminCustomersService.findById(id);
   }
 }
