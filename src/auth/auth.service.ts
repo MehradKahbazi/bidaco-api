@@ -579,8 +579,8 @@ export class AuthService {
    * @param dto - Current and new password values.
    * @returns Confirmation that the password was changed.
    * @throws BadRequestException When the account has no password
-   * authentication or the new password matches the current password.
-   * @throws UnauthorizedException When the current password is invalid.
+   * authentication, the current password is invalid, or the new password
+   * matches the current password.
    */
   async changePassword(userId: number, dto: ChangePasswordDto) {
     const account = await this.authAccountRepository.findOne({
@@ -602,7 +602,7 @@ export class AuthService {
     );
 
     if (!currentPasswordIsValid) {
-      throw new UnauthorizedException('رمز عبور فعلی صحیح نیست');
+      throw new BadRequestException('رمز عبور فعلی صحیح نیست');
     }
 
     const newPasswordMatchesCurrent = await this.hashingService.verify(

@@ -391,8 +391,13 @@ export class AuthController {
     description: 'Password changed successfully.',
   })
   @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description:
+      'Current password is incorrect, or password change is not available for this account.',
+  })
+  @ApiResponse({
     status: HttpStatus.UNAUTHORIZED,
-    description: 'Current password is incorrect.',
+    description: 'Authentication token is missing, invalid, or expired.',
   })
   changePassword(
     @CurrentUser('sub') userId: number,
