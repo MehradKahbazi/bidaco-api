@@ -80,7 +80,8 @@ export class AdminOrdersQueryService {
   }
 
   /**
-   * Retrieves an order with its customer, item snapshots, and address.
+   * Retrieves an order with its customer, item snapshots, address,
+   * and shipment records including their shipping methods.
    *
    * @param id Order identifier.
    * @returns The requested order and its administrative relations.
@@ -93,6 +94,9 @@ export class AdminOrdersQueryService {
         user: true,
         items: true,
         shippingAddress: true,
+        shipments: {
+          shippingMethod: true,
+        },
       },
     });
 
