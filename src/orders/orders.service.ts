@@ -744,6 +744,7 @@ export class OrdersService {
       }
 
       await this.releaseReservedInventory(manager, order.id);
+      await this.cancelOrderShipments(manager, order.id);
 
       order.status = OrderStatus.CANCELED;
       order.canceledAt = new Date();
@@ -756,10 +757,10 @@ export class OrdersService {
    * Cancels a pending order through an administrative operation.
    *
    * The order row is locked before checking its status. Reserved inventory
-   * is released inside the same transaction, ensuring that cancellation
-   * and inventory updates either both succeed or both roll back.
+   * is released and shipment records are canceled inside the same transaction,
+   * ensuring that all cancellation operations either succeed or roll back.
    *
-   * @param orderId Order identifier.
+   * @param orderId - Order identifier.
    * @returns The canceled order.
    * @throws NotFoundException When the order does not exist.
    * @throws ConflictException When the order is not pending.
@@ -783,6 +784,7 @@ export class OrdersService {
       }
 
       await this.releaseReservedInventory(manager, order.id);
+      await this.cancelOrderShipments(manager, order.id);
 
       order.status = OrderStatus.CANCELED;
       order.canceledAt = new Date();
@@ -1038,5 +1040,35 @@ export class OrdersService {
         id: 'ASC',
       },
     });
+  }
+
+  /**
+   * Marks all shipment records belonging to an order as canceled.
+   *
+   * @param manager - Active transaction entity manager.
+   * @param orderId - Order identifier.
+   * @returns Promise resolved after all shipment records are updated.
+   */
+  private async cancelOrderShipments(
+    manager: EntityManager,
+    orderId: number,
+  ): Promise<void> {
+    const shipmentRepository = manager.getRepository(OrderShipment);
+
+    const shipments = await shipmentRepository.find({
+      where: {
+        order: { id: orderId },
+      },
+    });
+
+    if (shipments.length === 0) {
+      return;
+    }
+
+    for (const shipment of shipments) {
+      shipment.status = ShipmentStatus.CANCELED;
+    }
+
+    await shipmentRepository.save(shipments);
   }
 }
