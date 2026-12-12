@@ -35,6 +35,7 @@ import { AuthPolicyService } from './services/auth-policy.service';
 import { UserRole } from '../users/enums/user-role.enum';
 import { UpdateAuthPolicyDto } from './dto/update-auth-policy.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { SetPasswordDto } from './dto/set-password.dto';
 
 /**
  * Coordinates application authentication flows.
@@ -623,6 +624,102 @@ export class AuthService {
     return {
       changed: true,
     };
+  }
+
+  /**
+   * Returns whether the authenticated user has password authentication enabled.
+   *
+   * @param userId - Authenticated user ID.
+   * @returns Whether a password credential exists for the user.
+   * @throws UnauthorizedException If the user does not exist or is inactive.
+   */
+  async getPasswordStatus(userId: number): Promise<{ hasPassword: boolean }> {
+    const user = await this.userRepository.findOne({
+      where: { id: userId },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('کاربر پیدا نشد');
+    }
+
+    this.assertUserActive(user);
+
+    const passwordAccount = await this.authAccountRepository.findOne({
+      where: {
+        userId,
+        provider: AuthProvider.PASSWORD,
+      },
+    });
+
+    return {
+      hasPassword: Boolean(passwordAccount?.passwordHash),
+    };
+  }
+
+  /**
+   * Sets the first password for an authenticated account.
+   *
+   * @remarks
+   * This operation is intended for accounts initially created through
+   * OTP or Google authentication. It never overwrites an existing password.
+   *
+   * @param userId - Authenticated user ID.
+   * @param dto - New password data.
+   * @returns Confirmation that password authentication was enabled.
+   * @throws UnauthorizedException If the user does not exist or is inactive.
+   * @throws ConflictException If the user already has a password.
+   */
+  async setPassword(userId: number, dto: SetPasswordDto) {
+    const user = await this.userRepository.findOne({
+      where: { id: userId },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('کاربر پیدا نشد');
+    }
+
+    this.assertUserActive(user);
+
+    const existingPasswordAccount = await this.authAccountRepository.findOne({
+      where: {
+        userId,
+        provider: AuthProvider.PASSWORD,
+      },
+    });
+
+    if (existingPasswordAccount?.passwordHash) {
+      throw new ConflictException(
+        'برای حساب شما رمز عبور از قبل تعریف شده است. از بخش تغییر رمز عبور استفاده کنید',
+      );
+    }
+
+    const passwordHash = await this.hashingService.hash(dto.newPassword);
+
+    const passwordAccount =
+      existingPasswordAccount ??
+      this.authAccountRepository.create({
+        userId,
+        provider: AuthProvider.PASSWORD,
+        providerAccountId: null,
+      });
+
+    passwordAccount.passwordHash = passwordHash;
+
+    try {
+      await this.authAccountRepository.save(passwordAccount);
+
+      return {
+        configured: true,
+      };
+    } catch (error: unknown) {
+      if (this.isUniqueConstraintViolation(error)) {
+        throw new ConflictException(
+          'برای حساب شما رمز عبور از قبل تعریف شده است',
+        );
+      }
+
+      throw error;
+    }
   }
 
   /**

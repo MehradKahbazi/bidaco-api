@@ -26,6 +26,7 @@ import { RequestOtpDto } from './dto/request-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { LinkGoogleAccountDto } from './dto/link-google-account.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { SetPasswordDto } from './dto/set-password.dto';
 
 /**
  * Authentication Controller.
@@ -404,5 +405,67 @@ export class AuthController {
     @Body() dto: ChangePasswordDto,
   ) {
     return this.authService.changePassword(userId, dto);
+  }
+
+  /**
+   * Returns whether the authenticated user has a password configured.
+   *
+   * @param userId - Authenticated user ID.
+   * @returns Password configuration status.
+   */
+  @Get('password/status')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Get password configuration status',
+    description:
+      'Returns whether the authenticated account has password authentication enabled.',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Password configuration status returned successfully.',
+  })
+  @ApiResponse({
+    status: HttpStatus.UNAUTHORIZED,
+    description: 'Authentication token is missing, invalid, or expired.',
+  })
+  getPasswordStatus(@CurrentUser('sub') userId: number) {
+    return this.authService.getPasswordStatus(userId);
+  }
+
+  /**
+   * Sets the first password for the authenticated user.
+   *
+   * This endpoint is intended for accounts that were initially created
+   * through OTP or Google authentication.
+   *
+   * @param userId - Authenticated user ID.
+   * @param dto - New password data.
+   * @returns Password configuration confirmation.
+   */
+  @Post('password/set')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Set account password',
+    description:
+      'Enables password authentication for an account that does not already have a password.',
+  })
+  @ApiBody({
+    type: SetPasswordDto,
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Password configured successfully.',
+  })
+  @ApiResponse({
+    status: HttpStatus.CONFLICT,
+    description: 'The account already has a password.',
+  })
+  @ApiResponse({
+    status: HttpStatus.UNAUTHORIZED,
+    description: 'Authentication token is missing, invalid, or expired.',
+  })
+  setPassword(@CurrentUser('sub') userId: number, @Body() dto: SetPasswordDto) {
+    return this.authService.setPassword(userId, dto);
   }
 }
