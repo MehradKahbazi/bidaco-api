@@ -34,6 +34,7 @@ import { JwtPayload } from './interfaces/jwt-payload.interface';
 import { AuthPolicyService } from './services/auth-policy.service';
 import { UserRole } from '../users/enums/user-role.enum';
 import { UpdateAuthPolicyDto } from './dto/update-auth-policy.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 
 /**
  * Coordinates application authentication flows.
@@ -565,6 +566,63 @@ export class AuthService {
     this.assertUserActive(user);
 
     return this.serializeUser(user);
+  }
+
+  /**
+   * Changes the password of an authenticated password-based account.
+   *
+   * The current password must be verified before the new password is
+   * hashed and persisted. Accounts authenticated exclusively through
+   * external providers cannot use this operation.
+   *
+   * @param userId - Authenticated user ID.
+   * @param dto - Current and new password values.
+   * @returns Confirmation that the password was changed.
+   * @throws BadRequestException When the account has no password
+   * authentication or the new password matches the current password.
+   * @throws UnauthorizedException When the current password is invalid.
+   */
+  async changePassword(userId: number, dto: ChangePasswordDto) {
+    const account = await this.authAccountRepository.findOne({
+      where: {
+        userId,
+        provider: AuthProvider.PASSWORD,
+      },
+    });
+
+    if (!account?.passwordHash) {
+      throw new BadRequestException(
+        'برای این حساب امکان تغییر رمز عبور وجود ندارد',
+      );
+    }
+
+    const currentPasswordIsValid = await this.hashingService.verify(
+      account.passwordHash,
+      dto.currentPassword,
+    );
+
+    if (!currentPasswordIsValid) {
+      throw new UnauthorizedException('رمز عبور فعلی صحیح نیست');
+    }
+
+    const newPasswordMatchesCurrent = await this.hashingService.verify(
+      account.passwordHash,
+      dto.newPassword,
+    );
+
+    if (newPasswordMatchesCurrent) {
+      throw new BadRequestException(
+        'رمز عبور جدید باید با رمز عبور فعلی متفاوت باشد',
+      );
+    }
+
+    account.passwordHash = await this.hashingService.hash(dto.newPassword);
+
+    await this.authAccountRepository.save(account);
+
+    return {
+      changed: true,
+    };
   }
 
   /**

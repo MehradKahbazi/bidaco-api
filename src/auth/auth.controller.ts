@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
 } from '@nestjs/common';
 import {
@@ -24,6 +25,7 @@ import { RegisterPasswordDto } from './dto/register-password.dto';
 import { RequestOtpDto } from './dto/request-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { LinkGoogleAccountDto } from './dto/link-google-account.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 
 /**
  * Authentication Controller.
@@ -361,5 +363,41 @@ export class AuthController {
   })
   me(@CurrentUser('sub') userId: number) {
     return this.authService.me(userId);
+  }
+
+  /**
+   * Changes the password of the currently authenticated user.
+   *
+   * The current password is verified by AuthService before the new
+   * password is persisted.
+   *
+   * @param userId - Authenticated user ID.
+   * @param dto - Current and new password values.
+   * @returns Password change confirmation.
+   */
+  @Patch('password/change')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Change account password',
+    description:
+      'Changes the authenticated user password after verifying the current password.',
+  })
+  @ApiBody({
+    type: ChangePasswordDto,
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Password changed successfully.',
+  })
+  @ApiResponse({
+    status: HttpStatus.UNAUTHORIZED,
+    description: 'Current password is incorrect.',
+  })
+  changePassword(
+    @CurrentUser('sub') userId: number,
+    @Body() dto: ChangePasswordDto,
+  ) {
+    return this.authService.changePassword(userId, dto);
   }
 }
