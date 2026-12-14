@@ -1,5 +1,6 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  IsIn,
   IsInt,
   IsString,
   Matches,
@@ -8,24 +9,38 @@ import {
   NotEquals,
 } from 'class-validator';
 
+import { InventoryMovementType } from '../enums/inventory-movement-type.enum';
+
 /**
- * Defines a manual inventory adjustment request.
+ * Defines a manual inventory movement request.
  *
- * Positive deltas increase stock; negative deltas decrease stock.
- * Every accepted adjustment creates an ADJUSTMENT movement.
+ * The movement type determines whether the operation is a receipt,
+ * issue, or corrective adjustment.
  */
 export class CreateInventoryAdjustmentDto {
-  /** Product variant receiving the adjustment. */
+  /** Product variant receiving the movement. */
   @Type(() => Number)
   @IsInt()
   @Min(1)
   variantId: number;
 
-  /** Active warehouse receiving the adjustment. */
+  /** Active warehouse receiving the movement. */
   @Type(() => Number)
   @IsInt()
   @Min(1)
   warehouseId: number;
+
+  /**
+   * Type of the manual inventory movement.
+   *
+   * Only RECEIPT, ISSUE, and ADJUSTMENT are accepted through this endpoint.
+   */
+  @IsIn([
+    InventoryMovementType.RECEIPT,
+    InventoryMovementType.ISSUE,
+    InventoryMovementType.ADJUSTMENT,
+  ])
+  movementType: InventoryMovementType;
 
   /** Signed quantity change; zero is not allowed. */
   @Type(() => Number)

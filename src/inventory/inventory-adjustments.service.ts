@@ -23,19 +23,62 @@ export class InventoryAdjustmentsService {
   constructor(private readonly transactionService: TransactionService) {}
 
   /**
-   * Applies a signed quantity adjustment to one variant in one warehouse.
+   * Applies a manual inventory movement to one variant in one warehouse.
    *
    * The variant, warehouse, and existing stock row are locked before
-   * calculating the resulting stock balance.
+   * calculating the resulting stock balance. The stock update and movement
+   * record are persisted atomically in one transaction.
    *
-   * The authenticated administrator responsible for the adjustment
-   * is recorded on the resulting inventory movement.
+   * RECEIPT operations must increase stock, ISSUE operations must decrease
+   * stock, and ADJUSTMENT operations can increase or decrease stock.
    *
-   * @param dto Validated adjustment request.
-   * @param performedByUserId ID of the authenticated user performing the adjustment.
+   * @param dto Validated manual inventory movement request.
+   * @param performedByUserId ID of the authenticated user performing the movement.
    * @returns Updated stock balance and its movement record.
+   * @throws BadRequestException If the movement type, quantity direction,
+   * resulting stock, or reserved stock constraints are invalid.
+   * @throws NotFoundException If the variant or active warehouse does not exist.
    */
   async create(dto: CreateInventoryAdjustmentDto, performedByUserId: number) {
+    const allowedMovementTypes: InventoryMovementType[] = [
+      InventoryMovementType.RECEIPT,
+      InventoryMovementType.ISSUE,
+      InventoryMovementType.ADJUSTMENT,
+    ];
+
+    if (!allowedMovementTypes.includes(dto.movementType)) {
+      throw new BadRequestException(
+        'Unsupported manual inventory movement type.',
+      );
+    }
+
+    if (
+      dto.movementType === InventoryMovementType.RECEIPT &&
+      dto.quantityDelta <= 0
+    ) {
+      throw new BadRequestException(
+        'A receipt movement must have a positive quantity.',
+      );
+    }
+
+    if (
+      dto.movementType === InventoryMovementType.ISSUE &&
+      dto.quantityDelta >= 0
+    ) {
+      throw new BadRequestException(
+        'An issue movement must have a negative quantity.',
+      );
+    }
+
+    if (
+      dto.movementType === InventoryMovementType.ADJUSTMENT &&
+      dto.quantityDelta === 0
+    ) {
+      throw new BadRequestException(
+        'An adjustment movement cannot have a zero quantity.',
+      );
+    }
+
     return this.transactionService.run(async (manager) => {
       const variantRepository = manager.getRepository(ProductVariant);
       const warehouseRepository = manager.getRepository(Warehouse);
@@ -59,7 +102,9 @@ export class InventoryAdjustmentsService {
         .where('warehouse.id = :warehouseId', {
           warehouseId: dto.warehouseId,
         })
-        .andWhere('warehouse.active = :active', { active: true })
+        .andWhere('warehouse.active = :active', {
+          active: true,
+        })
         .setLock('pessimistic_write')
         .getOne();
 
@@ -100,13 +145,13 @@ export class InventoryAdjustmentsService {
 
       if (afterQuantity < 0) {
         throw new BadRequestException(
-          'The adjustment cannot make stock quantity negative.',
+          'The movement cannot make stock quantity negative.',
         );
       }
 
       if (afterQuantity < stock.reservedQuantity) {
         throw new BadRequestException(
-          'The adjustment cannot reduce stock below its reserved quantity.',
+          'The movement cannot reduce stock below its reserved quantity.',
         );
       }
 
@@ -119,7 +164,7 @@ export class InventoryAdjustmentsService {
         variant,
         warehouseId: warehouse.id,
         warehouse,
-        type: InventoryMovementType.ADJUSTMENT,
+        type: dto.movementType,
         quantity: Math.abs(dto.quantityDelta),
         beforeQuantity,
         afterQuantity,
