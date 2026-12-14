@@ -25,20 +25,23 @@ export class InventoryAdjustmentsService {
   /**
    * Applies a signed quantity adjustment to one variant in one warehouse.
    *
-   * The variant and warehouse are locked before the stock row is read.
-   * Existing stock cannot be reduced below its reserved quantity.
+   * The variant, warehouse, and existing stock row are locked before
+   * calculating the resulting stock balance.
+   *
+   * The authenticated administrator responsible for the adjustment
+   * is recorded on the resulting inventory movement.
    *
    * @param dto Validated adjustment request.
+   * @param performedByUserId ID of the authenticated user performing the adjustment.
    * @returns Updated stock balance and its movement record.
    */
-  async create(dto: CreateInventoryAdjustmentDto) {
+  async create(dto: CreateInventoryAdjustmentDto, performedByUserId: number) {
     return this.transactionService.run(async (manager) => {
       const variantRepository = manager.getRepository(ProductVariant);
       const warehouseRepository = manager.getRepository(Warehouse);
       const stockRepository = manager.getRepository(InventoryStock);
       const movementRepository = manager.getRepository(InventoryMovement);
 
-      // Lock the variant first to coordinate with product update operations.
       const variant = await variantRepository
         .createQueryBuilder('variant')
         .where('variant.id = :variantId', {
@@ -51,7 +54,6 @@ export class InventoryAdjustmentsService {
         throw new NotFoundException('Product variant not found.');
       }
 
-      // Only active warehouses accept new inventory adjustments.
       const warehouse = await warehouseRepository
         .createQueryBuilder('warehouse')
         .where('warehouse.id = :warehouseId', {
@@ -65,7 +67,6 @@ export class InventoryAdjustmentsService {
         throw new NotFoundException('Warehouse does not exist or is inactive.');
       }
 
-      // Lock the current stock row before calculating the resulting balance.
       let stock = await stockRepository
         .createQueryBuilder('stock')
         .innerJoin('stock.variant', 'variant')
@@ -125,6 +126,7 @@ export class InventoryAdjustmentsService {
         referenceType: 'ADMIN_ADJUSTMENT',
         referenceId: null,
         reason: dto.reason,
+        performedByUserId,
       });
 
       const savedMovement = await movementRepository.save(movement);

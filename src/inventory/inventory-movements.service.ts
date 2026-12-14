@@ -21,8 +21,11 @@ export class InventoryMovementsService {
   /**
    * Returns a filtered and paginated list of inventory movements.
    *
-   * @param query - Validated pagination and filter parameters.
-   * @returns Movement records with warehouse, variant and product details.
+   * Only the actor's identifier and display-name fields are selected
+   * to avoid exposing unrelated user information in the API response.
+   *
+   * @param query Validated pagination and filter parameters.
+   * @returns Movement records with warehouse, variant, product, and actor details.
    */
   async findPage(query: AdminInventoryMovementsQueryDto) {
     const page = query.page ?? 1;
@@ -32,7 +35,13 @@ export class InventoryMovementsService {
       .createQueryBuilder('movement')
       .leftJoinAndSelect('movement.warehouse', 'warehouse')
       .leftJoinAndSelect('movement.variant', 'variant')
-      .leftJoinAndSelect('variant.product', 'product');
+      .leftJoinAndSelect('variant.product', 'product')
+      .leftJoin('movement.performedBy', 'performedBy')
+      .addSelect([
+        'performedBy.id',
+        'performedBy.firstName',
+        'performedBy.lastName',
+      ]);
 
     this.applyFilters(queryBuilder, query);
 
