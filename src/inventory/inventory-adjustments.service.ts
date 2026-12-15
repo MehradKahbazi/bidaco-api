@@ -25,19 +25,13 @@ export class InventoryAdjustmentsService {
   /**
    * Applies a manual inventory movement to one variant in one warehouse.
    *
-   * The variant, warehouse, and existing stock row are locked before
-   * calculating the resulting stock balance. The stock update and movement
-   * record are persisted atomically in one transaction.
-   *
-   * RECEIPT operations must increase stock, ISSUE operations must decrease
-   * stock, and ADJUSTMENT operations can increase or decrease stock.
+   * The stock update and movement record are persisted atomically.
+   * The variant, warehouse, and stock row are locked before the balance
+   * is calculated to prevent concurrent updates from overwriting each other.
    *
    * @param dto Validated manual inventory movement request.
    * @param performedByUserId ID of the authenticated user performing the movement.
    * @returns Updated stock balance and its movement record.
-   * @throws BadRequestException If the movement type, quantity direction,
-   * resulting stock, or reserved stock constraints are invalid.
-   * @throws NotFoundException If the variant or active warehouse does not exist.
    */
   async create(dto: CreateInventoryAdjustmentDto, performedByUserId: number) {
     const allowedMovementTypes: InventoryMovementType[] = [

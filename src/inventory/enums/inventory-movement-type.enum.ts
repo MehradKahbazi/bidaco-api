@@ -7,43 +7,27 @@
  * @see InventoryMovement
  */
 export enum InventoryMovementType {
-  /**
-   * Represents inventory received through a purchase operation.
-   */
+  /** Inventory received through a purchase operation. */
   PURCHASE = 'PURCHASE',
 
-  /**
-   * Represents inventory deducted as a result of a sale.
-   */
+  /** Inventory deducted as a result of a sale. */
   SALE = 'SALE',
 
-  /**
-   * Represents inventory received through a return operation.
-   */
+  /** Inventory received through a return operation. */
   RETURN = 'RETURN',
 
-  /**
-   * Represents a manual inventory receipt.
-   */
+  /** Inventory received through a manual receipt. */
   RECEIPT = 'RECEIPT',
 
-  /**
-   * Represents a manual inventory issue.
-   */
+  /** Inventory deducted through a manual issue. */
   ISSUE = 'ISSUE',
 
-  /**
-   * Represents a manual or corrective inventory adjustment.
-   */
+  /** Manual or corrective inventory adjustment. */
   ADJUSTMENT = 'ADJUSTMENT',
 
-  /**
-   * Represents the reservation of available inventory.
-   */
+  /** Reservation of available inventory. */
   RESERVE = 'RESERVE',
 
-  /**
-   * Represents the release of previously reserved inventory.
-   */
+  /** Release of previously reserved inventory. */
   RELEASE = 'RELEASE',
 }

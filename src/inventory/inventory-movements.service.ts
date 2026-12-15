@@ -36,12 +36,7 @@ export class InventoryMovementsService {
       .leftJoinAndSelect('movement.warehouse', 'warehouse')
       .leftJoinAndSelect('movement.variant', 'variant')
       .leftJoinAndSelect('variant.product', 'product')
-      .leftJoin('movement.performedBy', 'performedBy')
-      .addSelect([
-        'performedBy.id',
-        'performedBy.firstName',
-        'performedBy.lastName',
-      ]);
+      .leftJoinAndSelect('movement.performedBy', 'performedBy');
 
     this.applyFilters(queryBuilder, query);
 

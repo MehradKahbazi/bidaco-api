@@ -14,8 +14,7 @@ import { InventoryMovementType } from '../enums/inventory-movement-type.enum';
 /**
  * Defines a manual inventory movement request.
  *
- * The movement type determines whether the operation is a receipt,
- * issue, or corrective adjustment.
+ * Only manual receipt, issue, and adjustment operations are accepted.
  */
 export class CreateInventoryAdjustmentDto {
   /** Product variant receiving the movement. */
@@ -30,11 +29,7 @@ export class CreateInventoryAdjustmentDto {
   @Min(1)
   warehouseId: number;
 
-  /**
-   * Type of the manual inventory movement.
-   *
-   * Only RECEIPT, ISSUE, and ADJUSTMENT are accepted through this endpoint.
-   */
+  /** Type of the manual inventory movement. */
   @IsIn([
     InventoryMovementType.RECEIPT,
     InventoryMovementType.ISSUE,
