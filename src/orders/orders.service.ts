@@ -130,6 +130,7 @@ export class OrdersService {
           shippingMethodId: dto.shippingMethodId,
           customerNote: dto.customerNote?.trim() || null,
           couponCode,
+          checkoutIdempotencyKey: dto.checkoutIdempotencyKey,
           cartFingerprint: dto.cartFingerprint.toLowerCase(),
         }),
       )
