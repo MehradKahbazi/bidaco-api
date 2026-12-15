@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
@@ -7,6 +7,8 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -29,15 +31,33 @@ export class CreateBulkOrderRequestDto {
   purchaseMode?: CheckoutPurchaseMode = CheckoutPurchaseMode.SPLIT;
 
   /**
-   * Client-generated UUID identifying one logical checkout attempt.
+   * Client-generated key identifying this bulk request operation.
    */
   @IsUUID('4')
   idempotencyKey: string;
 
   /**
-   * Identifier of the customer's saved delivery address.
+   * Shared client-generated key identifying the complete checkout.
    *
-   * The backend verifies that the address belongs to the authenticated customer.
+   * Must match the key used when creating the corresponding online order.
+   */
+  @IsUUID('4')
+  checkoutIdempotencyKey: string;
+
+  /**
+   * Coupon code applied to the complete checkout.
+   */
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() || undefined : value,
+  )
+  @IsString()
+  @MaxLength(80)
+  @Matches(/^[A-Z0-9_-]+$/)
+  couponCode?: string;
+
+  /**
+   * Identifier of the customer's saved delivery address.
    */
   @IsInt()
   @Min(1)

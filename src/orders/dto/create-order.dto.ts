@@ -33,25 +33,28 @@ function trimString(value: unknown): unknown {
 export class CreateOrderDto {
   /**
    * Checkout distribution mode.
-   *
-   * Online order creation is only valid in SPLIT mode.
    */
   @IsOptional()
   @IsEnum(CheckoutPurchaseMode)
   purchaseMode?: CheckoutPurchaseMode = CheckoutPurchaseMode.SPLIT;
 
   /**
-   * Client-generated UUID identifying one logical checkout attempt.
+   * Client-generated key identifying this online order operation.
    */
   @IsUUID('4')
   idempotencyKey: string;
 
   /**
-   * SHA-256 fingerprint of the online-eligible cart lines.
+   * Shared client-generated key identifying the complete checkout.
    *
-   * @remarks
-   * The backend recalculates this fingerprint from the locked cart and
-   * rejects checkout if the cart changed after the client snapshot.
+   * The same key must be provided when creating the corresponding
+   * bulk order request.
+   */
+  @IsUUID('4')
+  checkoutIdempotencyKey: string;
+
+  /**
+   * SHA-256 fingerprint of the online-eligible cart lines.
    */
   @IsString()
   @Matches(/^[a-f0-9]{64}$/i)
@@ -59,8 +62,6 @@ export class CreateOrderDto {
 
   /**
    * Identifier of the customer's saved delivery address.
-   *
-   * The address must belong to the authenticated customer.
    */
   @IsInt()
   @Min(1)
@@ -68,10 +69,6 @@ export class CreateOrderDto {
 
   /**
    * Identifier of the active shipping method selected by the customer.
-   *
-   * @remarks
-   * The backend validates the method and reads its current price.
-   * A shipping price supplied by the client is never accepted.
    */
   @IsInt()
   @Min(1)
@@ -79,9 +76,6 @@ export class CreateOrderDto {
 
   /**
    * Optional coupon code submitted during checkout.
-   *
-   * The backend validates the coupon and calculates the discount.
-   * Client-supplied discount amounts are never accepted.
    */
   @IsOptional()
   @Transform(({ value }) =>
