@@ -23,6 +23,7 @@ import { InventoryStock } from '../inventory/entities/inventory-stock.entity';
 import { InventoryMovement } from '../inventory/entities/inventory-movement.entity';
 import { InventoryMovementType } from '../inventory/enums/inventory-movement-type.enum';
 import { ShipBulkOrderRequestDto } from './dto/ship-bulk-order-request.dto';
+import { DiscountsService } from '../discounts/discounts.service';
 
 /**
  * Administrator-safe response representation of a bulk order request.
@@ -47,10 +48,18 @@ type AdminBulkOrderRequest = Omit<
  */
 @Injectable()
 export class AdminBulkOrderRequestsService {
+  /**
+   * Initializes the administrator service dependencies.
+   *
+   * @param requestsRepository Repository for bulk order requests.
+   * @param dataSource TypeORM data source for transactional operations.
+   * @param discountsService Coupon reservation and lifecycle operations.
+   */
   constructor(
     @InjectRepository(BulkOrderRequest)
     private readonly requestsRepository: Repository<BulkOrderRequest>,
     private readonly dataSource: DataSource,
+    private readonly discountsService: DiscountsService,
   ) {}
 
   /**
@@ -402,6 +411,10 @@ export class AdminBulkOrderRequestsService {
       request.rejectionReason = null;
 
       await manager.getRepository(BulkOrderRequest).save(request);
+      await this.discountsService.consumeReservationByBulkRequest(
+        manager,
+        requestId,
+      );
     });
 
     return this.findOne(requestId);
@@ -447,6 +460,10 @@ export class AdminBulkOrderRequestsService {
       request.reviewedAt = new Date();
 
       await manager.getRepository(BulkOrderRequest).save(request);
+      await this.discountsService.releaseReservationByBulkRequest(
+        manager,
+        requestId,
+      );
     });
 
     return this.findOne(requestId);

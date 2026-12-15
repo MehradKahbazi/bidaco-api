@@ -265,19 +265,32 @@ export class OrdersService {
       const savedOrder = await orderRepository.save(order);
 
       /**
-       * Coupon validation, discount calculation, and usage reservation
-       * happen inside the same transaction as order creation.
+       * Split the complete cart into retail and bulk portions.
+       *
+       * The shared coupon reservation must evaluate the combined checkout
+       * subtotal, even though this operation creates only the online order.
        */
-      const couponResult = await this.discountsService.reserveForOrder(
-        manager,
-        userId,
-        savedOrder.id,
-        couponCode ?? undefined,
-        onlineItems,
-        subtotal,
+      const bulkItems = cartItems.filter(
+        (item) => item.quantity > item.variant.maxOnlineOrderQuantity,
       );
 
-      const discountAmount = BigInt(couponResult.discountAmount);
+      /**
+       * Reserve or attach the coupon usage for the complete checkout.
+       *
+       * The same checkout key is used by the bulk request operation.
+       * Only the retail discount is deducted from this online order.
+       */
+      const couponResult = await this.discountsService.reserveForCheckout(
+        manager,
+        userId,
+        dto.checkoutIdempotencyKey,
+        couponCode ?? undefined,
+        onlineItems,
+        bulkItems,
+        savedOrder.id,
+      );
+
+      const discountAmount = BigInt(couponResult.retailDiscountAmount);
       const finalTotal = totalBeforeDiscount - discountAmount;
 
       if (finalTotal < 0n) {
@@ -288,12 +301,12 @@ export class OrdersService {
 
       savedOrder.couponId = couponResult.couponId;
       savedOrder.couponCode = couponResult.couponCode;
-      savedOrder.discountAmount = couponResult.discountAmount;
+      savedOrder.discountAmount = couponResult.retailDiscountAmount;
       savedOrder.totalAmount = finalTotal.toString();
 
       /**
        * Zero-total orders do not require a payment attempt.
-       * They are confirmed directly and their coupon usage is consumed.
+       * They are confirmed directly and their shared coupon usage is consumed.
        */
       const isFreeOrder = finalTotal === 0n;
 

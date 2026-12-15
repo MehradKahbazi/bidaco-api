@@ -31,6 +31,7 @@ import { Media } from '../media/entities';
 import { InventoryStock } from '../inventory/entities/inventory-stock.entity';
 import { InventoryMovement } from '../inventory/entities/inventory-movement.entity';
 import { InventoryMovementType } from '../inventory/enums/inventory-movement-type.enum';
+import { DiscountsService } from '../discounts/discounts.service';
 
 /**
  * Customer-safe representation of a bulk order request.
@@ -59,6 +60,9 @@ type CustomerBulkOrderRequest = Omit<
     | 'trackingNumber'
     | 'shippedAt'
     | 'deliveredAt'
+    | 'couponId'
+    | 'couponCode'
+    | 'discountAmount'
   >,
   never
 > & {
@@ -80,11 +84,13 @@ export class BulkOrderRequestsService {
    *
    * @param bulkOrderRequestRepository Repository for bulk order requests.
    * @param dataSource TypeORM data source for transactional operations.
+   * @param discountsService Coupon reservation and lifecycle operations.
    */
   constructor(
     @InjectRepository(BulkOrderRequest)
     private readonly bulkOrderRequestRepository: Repository<BulkOrderRequest>,
     private readonly dataSource: DataSource,
+    private readonly discountsService: DiscountsService,
   ) {}
 
   /**
@@ -216,6 +222,8 @@ export class BulkOrderRequestsService {
           shippingMethodId: dto.shippingMethodId,
           items: normalizedItems,
           customerNote: dto.customerNote?.trim() || null,
+          checkoutIdempotencyKey: dto.checkoutIdempotencyKey,
+          couponCode: dto.couponCode?.trim().toUpperCase() || null,
         }),
       )
       .digest('hex');
@@ -327,6 +335,7 @@ export class BulkOrderRequestsService {
         .innerJoin('cartItem.cart', 'cart')
         .innerJoinAndSelect('cartItem.variant', 'variant')
         .innerJoinAndSelect('variant.product', 'product')
+        .leftJoinAndSelect('product.categories', 'category')
         .where('cart.id = :cartId', { cartId: cart.id })
         .orderBy('cartItem.id', 'ASC')
         .setLock('pessimistic_write')
@@ -514,12 +523,43 @@ export class BulkOrderRequestsService {
         },
       };
 
+      /**
+       * Resolve the complete checkout portions before reserving the coupon.
+       *
+       * In SPLIT mode, quantities within the online limit belong to retail.
+       * In ALL_BULK mode, every cart item is treated as a bulk purchase.
+       *
+       * This also supports either operation being submitted first:
+       * an existing usage is reused, otherwise the complete cart is evaluated.
+       */
+      const checkoutRetailItems =
+        purchaseMode === CheckoutPurchaseMode.ALL_BULK
+          ? []
+          : cartItems.filter(
+              (item) => item.quantity <= item.variant.maxOnlineOrderQuantity,
+            );
+
+      const checkoutBulkItems: CartItem[] = dto.items.map((requestedItem) => {
+        const cartItem = cartItemsByVariantId.get(requestedItem.variantId);
+
+        if (!cartItem) {
+          throw new ConflictException(
+            `Product variant ${requestedItem.variantId} is no longer available in the cart.`,
+          );
+        }
+
+        return cartItem;
+      });
+
       const request = requestRepository.create({
         requestNumber: this.generateRequestNumber(),
         idempotencyKey: dto.idempotencyKey,
         idempotencyPayloadHash: payloadHash,
         status: BulkOrderRequestStatus.AWAITING_PAYMENT,
         subtotal: subtotal.toString(),
+        couponId: null,
+        couponCode: null,
+        discountAmount: '0',
         customerNote: dto.customerNote?.trim() || null,
         customer: { id: customerId },
         addressId: address.id,
@@ -531,6 +571,30 @@ export class BulkOrderRequestsService {
       });
 
       const savedRequest = await requestRepository.save(request);
+
+      /**
+       * Reserve or attach the shared coupon usage for this checkout.
+       *
+       * The usage is created only once, regardless of which checkout
+       * operation is submitted first. The bulk request stores only its
+       * allocated share of the total discount.
+       */
+      const couponResult = await this.discountsService.reserveForCheckout(
+        manager,
+        customerId,
+        dto.checkoutIdempotencyKey,
+        dto.couponCode,
+        checkoutRetailItems,
+        checkoutBulkItems,
+        undefined,
+        savedRequest.id,
+      );
+
+      savedRequest.couponId = couponResult.couponId;
+      savedRequest.couponCode = couponResult.couponCode;
+      savedRequest.discountAmount = couponResult.bulkDiscountAmount;
+
+      await requestRepository.save(savedRequest);
 
       /**
        * Reserve all allocated inventory immediately after request creation.
@@ -779,6 +843,10 @@ export class BulkOrderRequestsService {
       request.status = BulkOrderRequestStatus.CANCELLED;
 
       await manager.getRepository(BulkOrderRequest).save(request);
+      await this.discountsService.releaseReservationByBulkRequest(
+        manager,
+        requestId,
+      );
     });
 
     return this.findMineById(customerId, requestId);
@@ -1164,6 +1232,9 @@ export class BulkOrderRequestsService {
       trackingNumber: request.trackingNumber,
       shippedAt: request.shippedAt,
       deliveredAt: request.deliveredAt,
+      couponId: request.couponId,
+      couponCode: request.couponCode,
+      discountAmount: request.discountAmount,
     };
   }
 
