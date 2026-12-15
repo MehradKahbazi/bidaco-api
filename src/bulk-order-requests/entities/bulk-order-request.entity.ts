@@ -12,6 +12,7 @@ import { AppBaseEntity } from '../../common/database/entities/app-base.entity';
 import { User } from '../../users/entities/user.entity';
 import { Address } from '../../users/entities/address.entity';
 import { ShippingMethod } from '../../shipping/entities/shipping-method.entity';
+import { Coupon } from '../../discounts/entities/coupon.entity';
 
 import { BulkOrderRequestStatus } from '../enums/bulk-order-request-status.enum';
 import { BulkOrderRequestItem } from './bulk-order-request-item.entity';
@@ -56,6 +57,10 @@ export interface BulkOrderRequestDeliverySnapshot {
 @Index('IDX_bulk_order_requests_customer_created_at', ['customer', 'createdAt'])
 @Index('IDX_bulk_order_requests_status_created_at', ['status', 'createdAt'])
 @Check('CHK_bulk_order_requests_subtotal_non_negative', '`subtotal` >= 0')
+@Check(
+  'CHK_bulk_order_requests_discount_amount_non_negative',
+  '`discount_amount` >= 0',
+)
 export class BulkOrderRequest extends AppBaseEntity {
   /**
    * Unique human-readable request number.
@@ -82,8 +87,6 @@ export class BulkOrderRequest extends AppBaseEntity {
 
   /**
    * SHA-256 fingerprint of the submitted checkout payload.
-   *
-   * Includes purchase mode, items, address, shipping method, and customer note.
    */
   @Column({
     name: 'idempotency_payload_hash',
@@ -104,7 +107,7 @@ export class BulkOrderRequest extends AppBaseEntity {
   status: BulkOrderRequestStatus;
 
   /**
-   * Total amount of all requested items.
+   * Total amount of all requested items before discount.
    */
   @Column({
     type: 'decimal',
@@ -112,6 +115,54 @@ export class BulkOrderRequest extends AppBaseEntity {
     scale: 0,
   })
   subtotal: string;
+
+  /**
+   * Identifier of the coupon applied to this bulk request.
+   */
+  @Column({
+    name: 'coupon_id',
+    type: 'int',
+    nullable: true,
+  })
+  couponId: number | null;
+
+  /**
+   * Coupon associated with this bulk request.
+   */
+  @ManyToOne(() => Coupon, {
+    nullable: true,
+    onDelete: 'RESTRICT',
+  })
+  @JoinColumn({
+    name: 'coupon_id',
+    foreignKeyConstraintName: 'FK_bulk_order_requests_coupon',
+  })
+  coupon: Coupon | null;
+
+  /**
+   * Coupon code snapshot preserved for this bulk request.
+   */
+  @Column({
+    name: 'coupon_code',
+    type: 'varchar',
+    length: 80,
+    nullable: true,
+  })
+  couponCode: string | null;
+
+  /**
+   * Discount amount allocated to this bulk request.
+   *
+   * The subtotal remains the original goods amount before discount.
+   */
+  @Column({
+    name: 'discount_amount',
+    type: 'decimal',
+    precision: 15,
+    scale: 0,
+    default: 0,
+  })
+  discountAmount: string;
 
   /**
    * Optional note submitted by the customer.
@@ -227,8 +278,6 @@ export class BulkOrderRequest extends AppBaseEntity {
 
   /**
    * Identifier of the saved customer address selected during checkout.
-   *
-   * Nullable only for requests created before this relation was introduced.
    */
   @Column({
     name: 'address_id',
@@ -262,11 +311,6 @@ export class BulkOrderRequest extends AppBaseEntity {
 
   /**
    * Immutable copy of the selected delivery address and shipping method.
-   *
-   * The original relations are retained for reference, while this snapshot
-   * preserves the exact information selected during checkout.
-   *
-   * Nullable for requests created before delivery snapshots were introduced.
    */
   @Column({
     name: 'delivery_snapshot',

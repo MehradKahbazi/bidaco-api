@@ -3,6 +3,7 @@ import { Check, Column, Entity, Index, OneToMany } from 'typeorm';
 import { AppBaseEntity } from '../../common/database/entities';
 
 import { CouponType } from '../enums/coupon-type.enum';
+import { CouponApplicability } from '../enums/coupon-applicability.enum';
 import { CouponProduct } from './coupon-product.entity';
 import { CouponCategory } from './coupon-category.entity';
 import { CouponUsage } from './coupon-usage.entity';
@@ -12,17 +13,10 @@ import { CouponUsage } from './coupon-usage.entity';
  *
  * @remarks
  * Coupons support percentage-based and fixed-amount discounts.
+ * Applicability determines which purchase types can receive the discount.
  *
- * Each coupon can optionally define:
- * - A minimum order subtotal.
- * - A maximum discount amount.
- * - A global usage limit.
- * - A per-customer usage limit.
- * - An activation and expiration date.
- * - Product and category eligibility restrictions.
- *
- * The usedCount field tracks active coupon reservations and finalized
- * coupon usages. Released reservations must decrement this counter.
+ * Product and category restrictions are evaluated independently
+ * from purchase-type applicability.
  */
 @Entity('coupons')
 @Index(['code'], { unique: true })
@@ -41,19 +35,12 @@ import { CouponUsage } from './coupon-usage.entity';
 export class Coupon extends AppBaseEntity {
   /**
    * Unique customer-facing coupon code.
-   *
-   * Stored in uppercase to ensure consistent coupon lookup
-   * regardless of the casing used during checkout.
    */
   @Column({ length: 80 })
   code: string;
 
   /**
    * Discount calculation strategy.
-   *
-   * Supported values are defined by CouponType:
-   * - PERCENTAGE: Calculates a percentage of the eligible subtotal.
-   * - FIXED: Applies a fixed discount amount.
    */
   @Column({
     type: 'enum',
@@ -62,13 +49,22 @@ export class Coupon extends AppBaseEntity {
   type: CouponType;
 
   /**
+   * Purchase types eligible for this coupon.
+   *
+   * BOTH preserves the behavior of existing coupons.
+   */
+  @Column({
+    type: 'enum',
+    enum: CouponApplicability,
+    default: CouponApplicability.BOTH,
+  })
+  applicability: CouponApplicability;
+
+  /**
    * Configured discount value.
    *
-   * For percentage coupons, this represents a percentage between 1 and 100.
-   * For fixed coupons, this represents the discount amount in the
-   * application's currency unit.
-   *
-   * Stored as a decimal string to avoid floating-point precision issues.
+   * Percentage values range from 1 to 100.
+   * Fixed values represent an amount in the application's currency unit.
    */
   @Column({
     type: 'decimal',
@@ -78,9 +74,9 @@ export class Coupon extends AppBaseEntity {
   value: string;
 
   /**
-   * Minimum eligible order subtotal required to apply this coupon.
+   * Minimum combined goods subtotal required to apply this coupon.
    *
-   * A null value means that no minimum subtotal is required.
+   * Shipping costs are excluded from this threshold.
    */
   @Column({
     name: 'min_order_amount',
@@ -92,10 +88,7 @@ export class Coupon extends AppBaseEntity {
   minOrderAmount: string | null;
 
   /**
-   * Maximum discount amount allowed for percentage-based coupons.
-   *
-   * A null value means that the percentage discount is not subject
-   * to an additional maximum discount amount.
+   * Maximum discount amount allowed for this coupon.
    */
   @Column({
     name: 'max_discount_amount',
@@ -108,8 +101,6 @@ export class Coupon extends AppBaseEntity {
 
   /**
    * Maximum number of times this coupon can be used across all customers.
-   *
-   * A null value means that the coupon has no global usage limit.
    */
   @Column({
     name: 'usage_limit',
@@ -120,9 +111,6 @@ export class Coupon extends AppBaseEntity {
 
   /**
    * Number of currently reserved and finalized coupon usages.
-   *
-   * Increased when a coupon is reserved for an order and decreased
-   * when a pending order releases its reservation.
    */
   @Column({
     name: 'used_count',
@@ -132,8 +120,6 @@ export class Coupon extends AppBaseEntity {
 
   /**
    * Maximum number of times one customer can use this coupon.
-   *
-   * A null value means that there is no per-customer usage limit.
    */
   @Column({
     name: 'per_user_limit',
@@ -144,8 +130,6 @@ export class Coupon extends AppBaseEntity {
 
   /**
    * Date and time when the coupon becomes available.
-   *
-   * A null value means that the coupon has no scheduled start date.
    */
   @Column({
     name: 'starts_at',
@@ -157,8 +141,6 @@ export class Coupon extends AppBaseEntity {
 
   /**
    * Date and time when the coupon expires.
-   *
-   * A null value means that the coupon does not have an expiration date.
    */
   @Column({
     name: 'expires_at',
@@ -170,9 +152,6 @@ export class Coupon extends AppBaseEntity {
 
   /**
    * Determines whether customers can currently use this coupon.
-   *
-   * Inactive coupons cannot be applied even when their validity period
-   * and usage limits would otherwise allow them.
    */
   @Column({
     default: true,
@@ -181,27 +160,18 @@ export class Coupon extends AppBaseEntity {
 
   /**
    * Product-specific eligibility assignments.
-   *
-   * When product restrictions are configured, the coupon can be applied
-   * to eligible products assigned through CouponProduct.
    */
   @OneToMany(() => CouponProduct, (item) => item.coupon)
   couponProducts: CouponProduct[];
 
   /**
    * Category-specific eligibility assignments.
-   *
-   * When category restrictions are configured, products belonging
-   * to the assigned categories can qualify for this coupon.
    */
   @OneToMany(() => CouponCategory, (item) => item.coupon)
   couponCategories: CouponCategory[];
 
   /**
-   * Coupon usage records associated with customer orders.
-   *
-   * Usage records preserve the history of coupon reservations,
-   * successful consumption, and released reservations.
+   * Coupon usage records associated with customer checkouts.
    */
   @OneToMany(() => CouponUsage, (usage) => usage.coupon)
   usages: CouponUsage[];
