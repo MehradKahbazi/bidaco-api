@@ -25,26 +25,26 @@ export class DiscountsController {
   constructor(private readonly discountsService: DiscountsService) {}
 
   /**
-   * Validates a coupon and calculates its discount for the current cart.
+   * Validates a coupon and calculates its discount for the current checkout.
    *
    * @param userId - Authenticated customer's identifier.
-   * @param dto - Coupon code submitted by the customer.
+   * @param dto - Coupon code and checkout purchase mode.
    * @returns Coupon details and calculated discount preview.
-   *
-   * @remarks
-   * Handles POST /discounts/validate.
-   * The coupon is validated again during order creation.
    */
   @Post('validate')
   @ApiOperation({
     summary: 'Validate a coupon against the customer cart',
     description:
-      'Calculates the applicable coupon discount for online-eligible cart items without reserving coupon usage.',
+      'Calculates the applicable coupon discount for the complete checkout without reserving coupon usage.',
   })
   async validate(
     @CurrentUser('sub') userId: number,
     @Body() dto: ValidateCouponDto,
   ) {
-    return this.discountsService.validateForCart(userId, dto.code);
+    return this.discountsService.validateForCart(
+      userId,
+      dto.code,
+      dto.purchaseMode ?? 'SPLIT',
+    );
   }
 }

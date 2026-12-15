@@ -1,5 +1,11 @@
 import { Transform } from 'class-transformer';
-import { IsString, Matches, MaxLength } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 
 /**
  * Defines the payload used to validate a coupon during checkout.
@@ -15,15 +21,15 @@ export class ValidateCouponDto {
     return typeof value === 'string' ? value.trim().toUpperCase() : value;
   }
 
-  /**
-   * Coupon code entered by the customer.
-   */
+  /** Coupon code entered by the customer. */
   @Transform(({ value }) => ValidateCouponDto.normalizeCode(value))
   @IsString()
   @MaxLength(80)
-  @Matches(/^[A-Z0-9_-]+$/, {
-    message:
-      'Coupon code may contain only uppercase letters, numbers, underscores, and hyphens.',
-  })
+  @Matches(/^[A-Z0-9_-]+$/)
   code: string;
+
+  /** Checkout purchase distribution mode. */
+  @IsOptional()
+  @IsIn(['SPLIT', 'ALL_BULK'])
+  purchaseMode?: 'SPLIT' | 'ALL_BULK';
 }

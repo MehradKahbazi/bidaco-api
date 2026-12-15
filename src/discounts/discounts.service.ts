@@ -51,21 +51,24 @@ export class DiscountsService {
   constructor(private readonly dataSource: DataSource) {}
 
   /**
-   * Validates a coupon against all purchase types in the customer's cart.
+   * Validates a coupon against all purchase types in the customer's checkout.
    *
    * @param userId - Authenticated customer identifier.
    * @param code - Coupon code entered by the customer.
+   * @param purchaseMode - Selected checkout purchase mode.
    * @returns Coupon information and calculated discount preview.
    * @throws NotFoundException If the customer cart does not exist.
    * @throws BadRequestException If the coupon or cart is not eligible.
    *
    * @remarks
-   * This operation is read-only and does not reserve coupon usage.
-   * The coupon is validated again inside the checkout transaction.
+   * SPLIT classifies cart lines using each variant's online purchase limit.
+   * ALL_BULK treats every cart line as a bulk purchase.
+   * This operation does not reserve coupon usage.
    */
   async validateForCart(
     userId: number,
     code: string,
+    purchaseMode: 'SPLIT' | 'ALL_BULK' = 'SPLIT',
   ): Promise<{
     couponId: number;
     couponCode: string;
@@ -106,13 +109,19 @@ export class DiscountsService {
       throw new BadRequestException('Your cart is empty.');
     }
 
-    const retailItems = cartItems.filter(
-      (item) => item.quantity <= item.variant.maxOnlineOrderQuantity,
-    );
+    const retailItems =
+      purchaseMode === 'ALL_BULK'
+        ? []
+        : cartItems.filter(
+            (item) => item.quantity <= item.variant.maxOnlineOrderQuantity,
+          );
 
-    const bulkItems = cartItems.filter(
-      (item) => item.quantity > item.variant.maxOnlineOrderQuantity,
-    );
+    const bulkItems =
+      purchaseMode === 'ALL_BULK'
+        ? cartItems
+        : cartItems.filter(
+            (item) => item.quantity > item.variant.maxOnlineOrderQuantity,
+          );
 
     const result = await this.calculateCheckoutDiscount(
       this.dataSource.manager,

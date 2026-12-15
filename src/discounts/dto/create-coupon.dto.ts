@@ -14,6 +14,7 @@ import {
 } from 'class-validator';
 
 import { CouponType } from '../enums/coupon-type.enum';
+import { CouponApplicability } from '../enums/coupon-applicability.enum';
 
 /**
  * Normalizes coupon codes before validation and persistence.
@@ -33,22 +34,24 @@ export class CreateCouponDto {
   @Transform(({ value }) => normalizeCouponCode(value))
   @IsString()
   @MaxLength(80)
-  @Matches(/^[A-Z0-9_-]+$/, {
-    message:
-      'Coupon code may contain only uppercase letters, numbers, underscores, and hyphens.',
-  })
+  @Matches(/^[A-Z0-9_-]+$/)
   code: string;
 
   /** Discount calculation strategy. */
   @IsEnum(CouponType)
   type: CouponType;
 
+  /** Purchase types eligible for this coupon. */
+  @IsOptional()
+  @IsEnum(CouponApplicability)
+  applicability?: CouponApplicability;
+
   /** Percentage value or fixed discount amount. */
   @IsString()
   @Matches(/^\d{1,15}$/)
   value: string;
 
-  /** Minimum order subtotal required to use the coupon. */
+  /** Minimum combined checkout subtotal required to use the coupon. */
   @IsOptional()
   @IsString()
   @Matches(/^\d{1,15}$/)

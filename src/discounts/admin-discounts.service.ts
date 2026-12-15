@@ -15,6 +15,7 @@ import { CouponCategory } from './entities/coupon-category.entity';
 import { CreateCouponDto } from './dto/create-coupon.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
 import { AdminCouponsQueryDto } from './dto/admin-coupons-query.dto';
+import { CouponApplicability } from './enums/coupon-applicability.enum';
 
 /**
  * Provides administrative coupon management operations.
@@ -130,6 +131,7 @@ export class AdminDiscountsService {
       const coupon = couponRepository.create({
         code: dto.code.trim().toUpperCase(),
         type: dto.type,
+        applicability: dto.applicability ?? CouponApplicability.BOTH,
         value: dto.value,
         minOrderAmount: dto.minOrderAmount ?? null,
         maxDiscountAmount: dto.maxDiscountAmount ?? null,
@@ -214,6 +216,11 @@ export class AdminDiscountsService {
       }
 
       if (dto.type !== undefined) coupon.type = dto.type;
+
+      if (dto.applicability !== undefined) {
+        coupon.applicability = dto.applicability;
+      }
+
       if (dto.value !== undefined) coupon.value = dto.value;
 
       if (dto.minOrderAmount !== undefined) {
