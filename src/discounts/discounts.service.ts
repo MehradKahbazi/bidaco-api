@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -7,20 +8,38 @@ import { DataSource, EntityManager } from 'typeorm';
 
 import { Cart } from '../cart/entities/cart.entity';
 import { CartItem } from '../cart/entities/cart-item.entity';
+import { Order } from '../orders/entities/order.entity';
+import { OrderStatus } from '../orders/enums/order-status.enum';
+import { BulkOrderRequest } from '../bulk-order-requests/entities/bulk-order-request.entity';
+import { BulkOrderRequestStatus } from '../bulk-order-requests/enums/bulk-order-request-status.enum';
 
 import { Coupon } from './entities/coupon.entity';
 import { CouponUsage } from './entities/coupon-usage.entity';
 
 import { CouponType } from './enums/coupon-type.enum';
+import { CouponApplicability } from './enums/coupon-applicability.enum';
 import { CouponUsageStatus } from './enums/coupon-usage-status.enum';
+
+/**
+ * Contains the calculated discount allocation for one checkout.
+ */
+interface CouponDiscountAllocation {
+  coupon: Coupon;
+  eligibleRetailSubtotal: string;
+  eligibleBulkSubtotal: string;
+  retailDiscountAmount: string;
+  bulkDiscountAmount: string;
+  discountAmount: string;
+}
 
 /**
  * Provides coupon validation, discount calculation, reservation,
  * consumption, and release operations.
  *
  * @remarks
- * Coupon usage reservations are created inside the order transaction.
- * Preview validation never reserves or consumes coupon usage.
+ * A coupon is reserved once per complete checkout. Retail orders and bulk
+ * requests share the same usage record and retain their individual
+ * discount allocations.
  */
 @Injectable()
 export class DiscountsService {
@@ -32,7 +51,7 @@ export class DiscountsService {
   constructor(private readonly dataSource: DataSource) {}
 
   /**
-   * Validates a coupon against the authenticated customer's online cart.
+   * Validates a coupon against all purchase types in the customer's cart.
    *
    * @param userId - Authenticated customer identifier.
    * @param code - Coupon code entered by the customer.
@@ -41,8 +60,8 @@ export class DiscountsService {
    * @throws BadRequestException If the coupon or cart is not eligible.
    *
    * @remarks
-   * This operation is read-only and does not create a coupon usage record.
-   * The coupon must be validated again when the order is created.
+   * This operation is read-only and does not reserve coupon usage.
+   * The coupon is validated again inside the checkout transaction.
    */
   async validateForCart(
     userId: number,
@@ -54,6 +73,8 @@ export class DiscountsService {
     value: string;
     subtotal: string;
     eligibleSubtotal: string;
+    retailDiscountAmount: string;
+    bulkDiscountAmount: string;
     discountAmount: string;
     subtotalAfterDiscount: string;
   }> {
@@ -81,29 +102,29 @@ export class DiscountsService {
       .orderBy('cartItem.id', 'ASC')
       .getMany();
 
-    const onlineItems = cartItems.filter(
+    if (cartItems.length === 0) {
+      throw new BadRequestException('Your cart is empty.');
+    }
+
+    const retailItems = cartItems.filter(
       (item) => item.quantity <= item.variant.maxOnlineOrderQuantity,
     );
 
-    if (onlineItems.length === 0) {
-      throw new BadRequestException(
-        'Your cart does not contain any items eligible for online ordering.',
-      );
-    }
+    const bulkItems = cartItems.filter(
+      (item) => item.quantity > item.variant.maxOnlineOrderQuantity,
+    );
 
-    const subtotal = this.calculateSubtotal(onlineItems);
-
-    const result = await this.calculateCouponDiscount(
+    const result = await this.calculateCheckoutDiscount(
       this.dataSource.manager,
       userId,
       normalizedCode,
-      onlineItems,
-      subtotal,
+      retailItems,
+      bulkItems,
       false,
     );
 
+    const subtotal = this.calculateSubtotal(cartItems);
     const discountAmount = BigInt(result.discountAmount);
-    const subtotalAfterDiscount = BigInt(subtotal) - discountAmount;
 
     return {
       couponId: result.coupon.id,
@@ -111,27 +132,196 @@ export class DiscountsService {
       type: result.coupon.type,
       value: result.coupon.value,
       subtotal,
-      eligibleSubtotal: result.eligibleSubtotal,
+      eligibleSubtotal: (
+        BigInt(result.eligibleRetailSubtotal) +
+        BigInt(result.eligibleBulkSubtotal)
+      ).toString(),
+      retailDiscountAmount: result.retailDiscountAmount,
+      bulkDiscountAmount: result.bulkDiscountAmount,
       discountAmount: result.discountAmount,
-      subtotalAfterDiscount: subtotalAfterDiscount.toString(),
+      subtotalAfterDiscount: (BigInt(subtotal) - discountAmount).toString(),
     };
   }
 
   /**
-   * Reserves a coupon for an order and calculates its discount.
+   * Calculates and reserves one coupon usage for the complete checkout.
+   *
+   * @param manager - Active database transaction manager.
+   * @param userId - Authenticated customer identifier.
+   * @param checkoutIdempotencyKey - Shared identifier for the complete checkout.
+   * @param code - Optional coupon code.
+   * @param retailItems - Cart items eligible for online ordering.
+   * @param bulkItems - Cart items submitted through the bulk workflow.
+   * @param orderId - Optional created online order identifier.
+   * @param bulkOrderRequestId - Optional created bulk request identifier.
+   * @returns Coupon snapshot and discount allocation for both purchase types.
+   * @throws BadRequestException If the coupon is invalid or ineligible.
+   * @throws ConflictException If the checkout key is already associated with another coupon.
+   *
+   * @remarks
+   * The first operation creates the shared usage record. The second operation
+   * attaches its order or bulk request to that existing record without
+   * incrementing coupon usage again.
+   */
+  async reserveForCheckout(
+    manager: EntityManager,
+    userId: number,
+    checkoutIdempotencyKey: string,
+    code: string | undefined,
+    retailItems: CartItem[],
+    bulkItems: CartItem[],
+    orderId?: number,
+    bulkOrderRequestId?: number,
+  ): Promise<{
+    couponId: number | null;
+    couponCode: string | null;
+    retailDiscountAmount: string;
+    bulkDiscountAmount: string;
+    discountAmount: string;
+  }> {
+    if (!code) {
+      return {
+        couponId: null,
+        couponCode: null,
+        retailDiscountAmount: '0',
+        bulkDiscountAmount: '0',
+        discountAmount: '0',
+      };
+    }
+
+    const normalizedCode = code.trim().toUpperCase();
+
+    const couponQuery = manager
+      .getRepository(Coupon)
+      .createQueryBuilder('coupon')
+      .leftJoinAndSelect('coupon.couponProducts', 'couponProduct')
+      .leftJoinAndSelect('coupon.couponCategories', 'couponCategory')
+      .where('coupon.code = :code', { code: normalizedCode })
+      .andWhere('coupon.active = :active', { active: true })
+      .setLock('pessimistic_write');
+
+    const coupon = await couponQuery.getOne();
+
+    if (!coupon) {
+      throw new BadRequestException(
+        'The supplied coupon code is invalid or inactive.',
+      );
+    }
+
+    const usageRepository = manager.getRepository(CouponUsage);
+
+    const existingUsage = await usageRepository
+      .createQueryBuilder('usage')
+      .where('usage.userId = :userId', { userId })
+      .andWhere('usage.checkoutIdempotencyKey = :checkoutIdempotencyKey', {
+        checkoutIdempotencyKey,
+      })
+      .setLock('pessimistic_write')
+      .getOne();
+
+    if (existingUsage) {
+      if (existingUsage.couponId !== coupon.id) {
+        throw new ConflictException(
+          'This checkout has already reserved a different coupon.',
+        );
+      }
+
+      if (
+        orderId !== undefined &&
+        existingUsage.orderId !== null &&
+        existingUsage.orderId !== orderId
+      ) {
+        throw new ConflictException(
+          'This checkout coupon is already linked to another order.',
+        );
+      }
+
+      if (
+        bulkOrderRequestId !== undefined &&
+        existingUsage.bulkOrderRequestId !== null &&
+        existingUsage.bulkOrderRequestId !== bulkOrderRequestId
+      ) {
+        throw new ConflictException(
+          'This checkout coupon is already linked to another bulk request.',
+        );
+      }
+
+      if (existingUsage.status === CouponUsageStatus.RELEASED) {
+        throw new ConflictException(
+          'The coupon reservation for this checkout has already been released.',
+        );
+      }
+
+      if (orderId !== undefined) {
+        existingUsage.orderId = orderId;
+      }
+
+      if (bulkOrderRequestId !== undefined) {
+        existingUsage.bulkOrderRequestId = bulkOrderRequestId;
+      }
+
+      await usageRepository.save(existingUsage);
+
+      return {
+        couponId: coupon.id,
+        couponCode: coupon.code,
+        retailDiscountAmount: existingUsage.retailDiscountAmount,
+        bulkDiscountAmount: existingUsage.bulkDiscountAmount,
+        discountAmount: existingUsage.discountAmount,
+      };
+    }
+
+    const result = await this.calculateCheckoutDiscount(
+      manager,
+      userId,
+      normalizedCode,
+      retailItems,
+      bulkItems,
+      true,
+      coupon,
+    );
+
+    const usage = usageRepository.create({
+      couponId: coupon.id,
+      orderId: orderId ?? null,
+      bulkOrderRequestId: bulkOrderRequestId ?? null,
+      checkoutIdempotencyKey,
+      userId,
+      discountAmount: result.discountAmount,
+      retailDiscountAmount: result.retailDiscountAmount,
+      bulkDiscountAmount: result.bulkDiscountAmount,
+      status: CouponUsageStatus.RESERVED,
+    });
+
+    await usageRepository.save(usage);
+
+    coupon.usedCount += 1;
+
+    await manager.getRepository(Coupon).save(coupon);
+
+    return {
+      couponId: coupon.id,
+      couponCode: coupon.code,
+      retailDiscountAmount: result.retailDiscountAmount,
+      bulkDiscountAmount: result.bulkDiscountAmount,
+      discountAmount: result.discountAmount,
+    };
+  }
+
+  /**
+   * Reserves a coupon for an existing online-order workflow.
    *
    * @param manager - Active database transaction manager.
    * @param userId - Authenticated customer identifier.
    * @param orderId - Newly created order identifier.
    * @param code - Optional coupon code.
    * @param items - Online-eligible cart items.
-   * @param subtotal - Complete online order subtotal.
+   * @param subtotal - Online order subtotal.
    * @returns Coupon snapshot and calculated discount amount.
    *
    * @remarks
-   * The coupon row is locked before checking usage limits.
-   * This serializes reservations for the same coupon and prevents
-   * concurrent requests from exceeding global or per-user limits.
+   * Kept temporarily for compatibility with callers being migrated
+   * to reserveForCheckout.
    */
   async reserveForOrder(
     manager: EntityManager,
@@ -153,14 +343,20 @@ export class DiscountsService {
       };
     }
 
-    const result = await this.calculateCouponDiscount(
+    const result = await this.calculateCheckoutDiscount(
       manager,
       userId,
       code.trim().toUpperCase(),
       items,
-      subtotal,
+      [],
       true,
     );
+
+    if (BigInt(subtotal) !== BigInt(this.calculateSubtotal(items))) {
+      throw new ConflictException(
+        'The online order subtotal changed during coupon reservation.',
+      );
+    }
 
     const usageRepository = manager.getRepository(CouponUsage);
 
@@ -169,6 +365,8 @@ export class DiscountsService {
       orderId,
       userId,
       discountAmount: result.discountAmount,
+      retailDiscountAmount: result.retailDiscountAmount,
+      bulkDiscountAmount: '0',
       status: CouponUsageStatus.RESERVED,
     });
 
@@ -186,44 +384,47 @@ export class DiscountsService {
   }
 
   /**
-   * Calculates and validates a coupon for a set of cart items.
+   * Calculates coupon eligibility and discount allocation for both
+   * retail and bulk cart portions.
    *
    * @param manager - Entity manager used for database queries.
    * @param userId - Authenticated customer identifier.
    * @param code - Normalized coupon code.
-   * @param items - Online-eligible cart items with product categories loaded.
-   * @param subtotal - Complete online order subtotal.
-   * @param lockCoupon - Whether to acquire a write lock on the coupon row.
-   * @returns Validated coupon and calculated discount information.
+   * @param retailItems - Retail cart items.
+   * @param bulkItems - Bulk cart items.
+   * @param lockCoupon - Whether to lock the coupon row.
+   * @param lockedCoupon - Previously loaded and locked coupon, if available.
+   * @returns Validated coupon and its discount allocation.
    * @throws BadRequestException If coupon conditions are not satisfied.
    */
-  private async calculateCouponDiscount(
+  private async calculateCheckoutDiscount(
     manager: EntityManager,
     userId: number,
     code: string,
-    items: CartItem[],
-    subtotal: string,
+    retailItems: CartItem[],
+    bulkItems: CartItem[],
     lockCoupon: boolean,
-  ): Promise<{
-    coupon: Coupon;
-    eligibleSubtotal: string;
-    discountAmount: string;
-  }> {
-    const couponQuery = manager
-      .getRepository(Coupon)
-      .createQueryBuilder('coupon')
-      .leftJoinAndSelect('coupon.couponProducts', 'couponProduct')
-      .leftJoinAndSelect('coupon.couponCategories', 'couponCategory')
-      .where('coupon.code = :code', { code })
-      .andWhere('coupon.active = :active', { active: true });
-
-    if (lockCoupon) {
-      couponQuery.setLock('pessimistic_write');
-    }
-
-    const coupon = await couponQuery.getOne();
+    lockedCoupon?: Coupon,
+  ): Promise<CouponDiscountAllocation> {
+    let coupon = lockedCoupon;
 
     if (!coupon) {
+      const couponQuery = manager
+        .getRepository(Coupon)
+        .createQueryBuilder('coupon')
+        .leftJoinAndSelect('coupon.couponProducts', 'couponProduct')
+        .leftJoinAndSelect('coupon.couponCategories', 'couponCategory')
+        .where('coupon.code = :code', { code })
+        .andWhere('coupon.active = :active', { active: true });
+
+      if (lockCoupon) {
+        couponQuery.setLock('pessimistic_write');
+      }
+
+      coupon = (await couponQuery.getOne()) ?? undefined;
+    }
+
+    if (!coupon || !coupon.active) {
       throw new BadRequestException(
         'The supplied coupon code is invalid or inactive.',
       );
@@ -243,12 +444,21 @@ export class DiscountsService {
       throw new BadRequestException('This coupon has reached its usage limit.');
     }
 
+    const allItems = [...retailItems, ...bulkItems];
+    const totalSubtotal = BigInt(this.calculateSubtotal(allItems));
+
+    if (totalSubtotal <= 0n) {
+      throw new BadRequestException(
+        'The combined checkout subtotal must be greater than zero.',
+      );
+    }
+
     if (
       coupon.minOrderAmount !== null &&
-      BigInt(subtotal) < BigInt(coupon.minOrderAmount)
+      totalSubtotal < BigInt(coupon.minOrderAmount)
     ) {
       throw new BadRequestException(
-        'The order subtotal does not meet the minimum amount required by this coupon.',
+        'The combined checkout subtotal does not meet the minimum amount required by this coupon.',
       );
     }
 
@@ -273,72 +483,98 @@ export class DiscountsService {
     }
 
     const productIds = new Set(
-      coupon.couponProducts.map((item) => item.productId),
+      (coupon.couponProducts ?? []).map((item) => item.productId),
     );
 
     const categoryIds = new Set(
-      coupon.couponCategories.map((item) => item.categoryId),
+      (coupon.couponCategories ?? []).map((item) => item.categoryId),
     );
 
     const hasRestrictions = productIds.size > 0 || categoryIds.size > 0;
 
-    const eligibleItems = hasRestrictions
-      ? items.filter((item) => {
-          const product = item.variant.product;
+    const matchesProductRestrictions = (item: CartItem): boolean => {
+      if (!hasRestrictions) {
+        return true;
+      }
 
-          if (productIds.has(product.id)) {
-            return true;
-          }
+      const product = item.variant.product;
 
-          return (product.categories ?? []).some((category) =>
-            categoryIds.has(category.id),
-          );
-        })
-      : items;
+      if (productIds.has(product.id)) {
+        return true;
+      }
 
-    if (eligibleItems.length === 0) {
+      return (product.categories ?? []).some((category) =>
+        categoryIds.has(category.id),
+      );
+    };
+
+    const retailEligibleItems =
+      coupon.applicability === CouponApplicability.BULK
+        ? []
+        : retailItems.filter(matchesProductRestrictions);
+
+    const bulkEligibleItems =
+      coupon.applicability === CouponApplicability.RETAIL
+        ? []
+        : bulkItems.filter(matchesProductRestrictions);
+
+    const eligibleRetailSubtotal = BigInt(
+      this.calculateSubtotal(retailEligibleItems),
+    );
+
+    const eligibleBulkSubtotal = BigInt(
+      this.calculateSubtotal(bulkEligibleItems),
+    );
+
+    const eligibleSubtotal = eligibleRetailSubtotal + eligibleBulkSubtotal;
+
+    if (eligibleSubtotal <= 0n) {
       throw new BadRequestException(
-        'This coupon is not applicable to the products in your order.',
+        'This coupon is not applicable to the products and purchase types in your checkout.',
       );
     }
 
-    const eligibleSubtotal = this.calculateSubtotal(eligibleItems);
-    const eligibleAmount = BigInt(eligibleSubtotal);
-
-    if (eligibleAmount <= 0n) {
-      throw new BadRequestException(
-        'The eligible order amount must be greater than zero.',
-      );
-    }
-
-    let discountAmount =
+    let totalDiscount =
       coupon.type === CouponType.PERCENTAGE
-        ? (eligibleAmount * BigInt(coupon.value)) / 100n
+        ? (eligibleSubtotal * BigInt(coupon.value)) / 100n
         : BigInt(coupon.value);
 
-    if (
-      coupon.type === CouponType.PERCENTAGE &&
-      coupon.maxDiscountAmount !== null
-    ) {
+    if (coupon.maxDiscountAmount !== null) {
       const maximumDiscount = BigInt(coupon.maxDiscountAmount);
 
-      if (discountAmount > maximumDiscount) {
-        discountAmount = maximumDiscount;
+      if (totalDiscount > maximumDiscount) {
+        totalDiscount = maximumDiscount;
       }
     }
 
-    if (discountAmount > eligibleAmount) {
-      discountAmount = eligibleAmount;
+    if (totalDiscount > eligibleSubtotal) {
+      totalDiscount = eligibleSubtotal;
     }
 
-    if (discountAmount <= 0n) {
+    if (totalDiscount <= 0n) {
       throw new BadRequestException('The calculated coupon discount is zero.');
+    }
+
+    let retailDiscount = 0n;
+    let bulkDiscount = 0n;
+
+    if (eligibleRetailSubtotal > 0n && eligibleBulkSubtotal > 0n) {
+      retailDiscount =
+        (totalDiscount * eligibleRetailSubtotal) / eligibleSubtotal;
+      bulkDiscount = totalDiscount - retailDiscount;
+    } else if (eligibleRetailSubtotal > 0n) {
+      retailDiscount = totalDiscount;
+    } else {
+      bulkDiscount = totalDiscount;
     }
 
     return {
       coupon,
-      eligibleSubtotal,
-      discountAmount: discountAmount.toString(),
+      eligibleRetailSubtotal: eligibleRetailSubtotal.toString(),
+      eligibleBulkSubtotal: eligibleBulkSubtotal.toString(),
+      retailDiscountAmount: retailDiscount.toString(),
+      bulkDiscountAmount: bulkDiscount.toString(),
+      discountAmount: totalDiscount.toString(),
     };
   }
 
@@ -359,7 +595,7 @@ export class DiscountsService {
   }
 
   /**
-   * Finalizes a reserved coupon usage after order confirmation.
+   * Finalizes a reserved coupon usage after online order confirmation.
    *
    * @param manager - Active database transaction manager.
    * @param orderId - Confirmed order identifier.
@@ -386,11 +622,43 @@ export class DiscountsService {
   }
 
   /**
-   * Releases a reserved coupon usage when its pending order is canceled.
+   * Finalizes a reserved coupon usage after a bulk request is confirmed.
+   *
+   * @param manager - Active database transaction manager.
+   * @param bulkOrderRequestId - Confirmed bulk request identifier.
+   * @returns Resolves after the usage is consumed or when no usage exists.
+   */
+  async consumeReservationByBulkRequest(
+    manager: EntityManager,
+    bulkOrderRequestId: number,
+  ): Promise<void> {
+    const usage = await manager
+      .getRepository(CouponUsage)
+      .createQueryBuilder('usage')
+      .where('usage.bulkOrderRequestId = :bulkOrderRequestId', {
+        bulkOrderRequestId,
+      })
+      .setLock('pessimistic_write')
+      .getOne();
+
+    if (!usage || usage.status !== CouponUsageStatus.RESERVED) {
+      return;
+    }
+
+    usage.status = CouponUsageStatus.CONSUMED;
+
+    await manager.getRepository(CouponUsage).save(usage);
+  }
+
+  /**
+   * Releases a reserved coupon usage when an online order is canceled.
+   *
+   * The reservation remains active if the associated bulk request is still
+   * active. A completed bulk request consumes the shared usage permanently.
    *
    * @param manager - Active database transaction manager.
    * @param orderId - Canceled order identifier.
-   * @returns Resolves after releasing the reservation.
+   * @returns Resolves after applying the appropriate usage lifecycle transition.
    * @throws BadRequestException If the associated coupon cannot be found.
    */
   async releaseReservation(
@@ -408,6 +676,98 @@ export class DiscountsService {
       return;
     }
 
+    if (usage.bulkOrderRequestId !== null) {
+      const bulkRequest = await manager
+        .getRepository(BulkOrderRequest)
+        .findOne({
+          where: { id: usage.bulkOrderRequestId },
+        });
+
+      if (
+        bulkRequest &&
+        [
+          BulkOrderRequestStatus.CONFIRMED,
+          BulkOrderRequestStatus.SHIPPED,
+          BulkOrderRequestStatus.DELIVERED,
+        ].includes(bulkRequest.status)
+      ) {
+        usage.status = CouponUsageStatus.CONSUMED;
+        await manager.getRepository(CouponUsage).save(usage);
+        return;
+      }
+
+      if (
+        bulkRequest &&
+        ![
+          BulkOrderRequestStatus.CANCELLED,
+          BulkOrderRequestStatus.REJECTED,
+        ].includes(bulkRequest.status)
+      ) {
+        return;
+      }
+    }
+
+    await this.releaseUsageRecord(manager, usage);
+  }
+
+  /**
+   * Releases a reserved coupon usage when a bulk request is canceled or rejected.
+   *
+   * The reservation remains active if its online order is still active.
+   * A confirmed or later-stage order consumes the shared usage permanently.
+   *
+   * @param manager - Active database transaction manager.
+   * @param bulkOrderRequestId - Canceled or rejected bulk request identifier.
+   * @returns Resolves after applying the appropriate usage lifecycle transition.
+   * @throws BadRequestException If the associated coupon cannot be found.
+   */
+  async releaseReservationByBulkRequest(
+    manager: EntityManager,
+    bulkOrderRequestId: number,
+  ): Promise<void> {
+    const usage = await manager
+      .getRepository(CouponUsage)
+      .createQueryBuilder('usage')
+      .where('usage.bulkOrderRequestId = :bulkOrderRequestId', {
+        bulkOrderRequestId,
+      })
+      .setLock('pessimistic_write')
+      .getOne();
+
+    if (!usage || usage.status !== CouponUsageStatus.RESERVED) {
+      return;
+    }
+
+    if (usage.orderId !== null) {
+      const order = await manager.getRepository(Order).findOne({
+        where: { id: usage.orderId },
+      });
+
+      if (order && order.status !== OrderStatus.CANCELED) {
+        if (order.status !== OrderStatus.PENDING) {
+          usage.status = CouponUsageStatus.CONSUMED;
+          await manager.getRepository(CouponUsage).save(usage);
+        }
+
+        return;
+      }
+    }
+
+    await this.releaseUsageRecord(manager, usage);
+  }
+
+  /**
+   * Releases a coupon usage record and decrements its coupon usage counter.
+   *
+   * @param manager - Active database transaction manager.
+   * @param usage - Reserved coupon usage record.
+   * @returns Resolves after the usage and coupon counter are updated.
+   * @throws BadRequestException If the associated coupon cannot be found.
+   */
+  private async releaseUsageRecord(
+    manager: EntityManager,
+    usage: CouponUsage,
+  ): Promise<void> {
     const coupon = await manager
       .getRepository(Coupon)
       .createQueryBuilder('coupon')
@@ -419,7 +779,7 @@ export class DiscountsService {
 
     if (!coupon) {
       throw new BadRequestException(
-        'The coupon associated with this order could not be found.',
+        'The coupon associated with this checkout could not be found.',
       );
     }
 
