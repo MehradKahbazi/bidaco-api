@@ -70,6 +70,14 @@ export class AdminProductsCreateService {
         );
       }
 
+      const inactiveCategory = categories.find((category) => !category.active);
+
+      if (inactiveCategory) {
+        throw new BadRequestException(
+          `Category "${inactiveCategory.name}" is inactive and cannot be assigned to a product.`,
+        );
+      }
+
       const primaryCategory = dto.primaryCategoryId
         ? (categories.find(
             (category) => category.id === dto.primaryCategoryId,

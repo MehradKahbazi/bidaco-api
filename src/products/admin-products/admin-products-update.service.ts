@@ -1321,15 +1321,16 @@ export class AdminProductsUpdateService {
   }
 
   /**
-   * Finds a category by ID.
+   * Finds a category by ID and ensures that it is active.
    *
    * The lookup uses the transaction-scoped repository so all operations
    * involved in the product update share the same database transaction.
    *
    * @param manager Transaction-scoped entity manager.
    * @param id Category identifier.
-   * @returns The matching category.
+   * @returns The matching active category.
    * @throws NotFoundException When the category does not exist.
+   * @throws BadRequestException When the category is inactive.
    */
   private async getCategory(
     manager: EntityManager,
@@ -1341,6 +1342,12 @@ export class AdminProductsUpdateService {
 
     if (!category) {
       throw new NotFoundException(`Category ${id} was not found.`);
+    }
+
+    if (!category.active) {
+      throw new BadRequestException(
+        `Category "${category.name}" is inactive and cannot be assigned to a product.`,
+      );
     }
 
     return category;

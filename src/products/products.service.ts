@@ -644,6 +644,7 @@ export class ProductsService {
         isDefault: variant.isDefault,
         minOrderQuantity: variant.minOrderQuantity,
         orderQuantityStep: variant.orderQuantityStep,
+        maxOnlineOrderQuantity: variant.maxOnlineOrderQuantity,
         available: variantAvailableQuantity > 0,
         availableQuantity: variantAvailableQuantity,
         attributes,
