@@ -8,14 +8,14 @@ import { join } from 'node:path';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
+import { NextFunction, Response, Request } from 'express';
 
 /**
  * Creates and configures the NestJS HTTP application.
  *
  * Global validation, error formatting, response envelopes, URI versioning,
- * CORS, static media serving, optional Swagger, and graceful shutdown are
- * configured here so feature modules can remain focused on application
- * behavior.
+ * security headers, CORS, static media serving, optional Swagger, and
+ * graceful shutdown are configured here.
  *
  * @returns A promise that resolves after the HTTP server has started.
  */
@@ -23,6 +23,10 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
   const configService = app.get(ConfigService);
+
+  const nodeEnv = configService.get<string>('nodeEnv', 'development');
+
+  const isProduction = nodeEnv === 'production';
 
   /**
    * Global API prefix.
@@ -38,10 +42,29 @@ async function bootstrap(): Promise<void> {
   });
 
   /**
-   * Publishes uploaded media files from the local static directory.
+   * Adds baseline security headers to HTTP responses.
+   */
+  app.use((_request: Request, response: Response, next: NextFunction): void => {
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('X-Frame-Options', 'DENY');
+    response.setHeader('Referrer-Policy', 'no-referrer');
+    response.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=()',
+    );
+    response.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+
+    if (isProduction) {
+      response.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
+
+    next();
+  });
+
+  /**
+   * Publishes uploaded public media files.
    *
-   * A database path such as `media/example.webp` is therefore publicly
-   * accessible under `/static/media/example.webp`.
+   * Private payment evidence must not be stored in this directory.
    */
   app.useStaticAssets(join(process.cwd(), 'public', 'static'), {
     prefix: '/static/',
@@ -50,19 +73,14 @@ async function bootstrap(): Promise<void> {
   /**
    * Global request validation.
    *
-   * `whitelist` removes properties that do not have validation decorators,
-   * while `forbidNonWhitelisted` explicitly rejects unexpected properties.
-   *
-   * Implicit conversion is enabled for compatible primitive values.
+   * Unexpected properties are rejected, and compatible primitive values
+   * are converted before reaching route handlers.
    */
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
-
       forbidNonWhitelisted: true,
-
       transform: true,
-
       transformOptions: {
         enableImplicitConversion: true,
       },
@@ -75,33 +93,45 @@ async function bootstrap(): Promise<void> {
   app.useGlobalFilters(new HttpExceptionFilter());
 
   /**
-   * Wraps successful responses in the application's standard
-   * response structure.
+   * Wraps successful responses in the application's standard structure.
    */
   app.useGlobalInterceptors(new ResponseInterceptor());
 
   /**
    * Configures Cross-Origin Resource Sharing.
    *
-   * A wildcard origin is supported for development or APIs that
-   * do not use browser credentials. Explicit origins enable
-   * credential support.
+   * Production origins are validated by the environment schema and must
+   * be explicit HTTP(S) origins. Wildcard CORS is only supported outside
+   * production.
    */
   const corsOrigin = configService.get<string>('cors.origin', '*');
 
-  app.enableCors({
-    origin:
-      corsOrigin === '*'
-        ? true
-        : corsOrigin.split(',').map((origin) => origin.trim()),
+  const allowedOrigins =
+    corsOrigin === '*'
+      ? true
+      : corsOrigin.split(',').map((origin) => origin.trim());
 
+  if (isProduction && allowedOrigins === true) {
+    throw new Error(
+      'Wildcard CORS is not allowed in production. Configure explicit CORS_ORIGIN values.',
+    );
+  }
+
+  app.enableCors({
+    origin: allowedOrigins,
     credentials: corsOrigin !== '*',
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
   });
 
   /**
-   * Configures Swagger/OpenAPI documentation when enabled.
+   * Configures Swagger/OpenAPI documentation.
+   *
+   * Swagger is explicitly disabled in production, even if an unexpected
+   * configuration value reaches this point.
    */
-  const swaggerEnabled = configService.get<boolean>('swagger.enabled', true);
+  const swaggerEnabled =
+    !isProduction && configService.get<boolean>('swagger.enabled', false);
 
   if (swaggerEnabled) {
     const swaggerConfig = new DocumentBuilder()
@@ -128,8 +158,7 @@ async function bootstrap(): Promise<void> {
   }
 
   /**
-   * Enables graceful shutdown hooks for application
-   * lifecycle termination.
+   * Enables graceful shutdown hooks for application lifecycle termination.
    */
   app.enableShutdownHooks();
 

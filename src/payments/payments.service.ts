@@ -16,6 +16,7 @@ import { PaymentTransaction } from './entities/payment-transaction.entity';
 import { PaymentGateway } from './enums/payment-gateway.enum';
 import { PaymentMethod } from './enums/payment-method.enum';
 import { PaymentStatus } from './enums/payment-status.enum';
+import { ConfigService } from '@nestjs/config';
 
 /**
  * Handles online payment processing, customer payment history,
@@ -36,10 +37,12 @@ export class PaymentsService {
    *
    * @param dataSource TypeORM data source.
    * @param ordersService Order lifecycle service.
+   * @param configService Application configuration service.
    */
   constructor(
     private readonly dataSource: DataSource,
     private readonly ordersService: OrdersService,
+    private readonly configService: ConfigService,
   ) {}
 
   /**
@@ -71,7 +74,15 @@ export class PaymentsService {
    * @throws BadRequestException When the order total is invalid.
    */
   async processTestGatewayPayment(userId: number, orderId: number) {
-    if (process.env.PAYMENT_TEST_MODE !== 'true') {
+    const isProduction =
+      this.configService.get<string>('nodeEnv') === 'production';
+
+    const testModeEnabled = this.configService.get<boolean>(
+      'payments.testMode',
+      false,
+    );
+
+    if (isProduction || !testModeEnabled) {
       throw new ConflictException(
         'Test payment processing is currently disabled.',
       );

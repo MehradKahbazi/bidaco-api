@@ -35,7 +35,12 @@ export default () => ({
     enabled: process.env.SWAGGER_ENABLED === 'true',
     path: process.env.SWAGGER_PATH ?? 'docs',
   },
+
   google: {
     clientId: process.env.GOOGLE_CLIENT_ID,
+  },
+
+  payments: {
+    testMode: process.env.PAYMENT_TEST_MODE === 'true',
   },
 });
