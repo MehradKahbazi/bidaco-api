@@ -3,10 +3,13 @@ import {
   Body,
   Controller,
   Get,
+  Header,
+  NotFoundException,
   Param,
   ParseIntPipe,
   Patch,
   Post,
+  StreamableFile,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -130,33 +133,16 @@ export class BulkOrderRequestsController {
   }
 
   /**
-   * Uploads a receipt image for a bulk order request owned by the customer.
+   * Uploads a private receipt image for a customer-owned bulk order request.
    *
-   * @param customerId ID of the authenticated customer.
-   * @param requestId ID of the target bulk order request.
-   * @param file Uploaded receipt image held in memory.
-   * @returns The persisted media record.
-   *
-   * @throws BadRequestException When the request cannot accept evidence
-   * or the uploaded file is invalid.
-   *
-   * @remarks
-   * The upload is held in memory until request ownership and status
-   * have been validated. No file is written to disk for unauthorized
-   * or ineligible requests.
-   *
-   * MediaService validates the actual image signature before persistence.
+   * @param customerId Authenticated customer identifier.
+   * @param requestId Bulk order request identifier.
+   * @param file Uploaded receipt image.
+   * @returns Private receipt media metadata.
    */
   @Post(':requestId/payment-evidence/receipt')
   @ApiOperation({ summary: 'Upload a receipt for my bulk order request' })
-  @ApiParam({
-    name: 'requestId',
-    type: Number,
-    description: 'Bulk order request identifier.',
-  })
-  @ApiCreatedResponse({
-    description: 'Receipt image uploaded successfully.',
-  })
+  @ApiParam({ name: 'requestId', type: Number })
   @UseInterceptors(
     FileInterceptor('file', {
       storage: multer.memoryStorage(),
@@ -199,7 +185,15 @@ export class BulkOrderRequestsController {
       throw new BadRequestException('No valid receipt image was uploaded.');
     }
 
-    return this.mediaService.createFromBuffer(file.buffer, file.mimetype);
+    const media = await this.mediaService.createPrivateReceiptFromBuffer(
+      file.buffer,
+      file.mimetype,
+    );
+
+    return {
+      id: media.id,
+      mimeType: media.mimeType,
+    };
   }
 
   /**
@@ -286,7 +280,7 @@ export class BulkOrderRequestsController {
        * Persist the uploaded receipt and attach its identifier to the DTO.
        */
       if (file) {
-        const media = await this.mediaService.createFromBuffer(
+        const media = await this.mediaService.createPrivateReceiptFromBuffer(
           file.buffer,
           file.mimetype,
         );
@@ -307,7 +301,9 @@ export class BulkOrderRequestsController {
        * Remove the newly uploaded media when evidence submission fails.
        */
       if (createdMediaId !== null) {
-        await this.mediaService.remove(createdMediaId).catch(() => undefined);
+        await this.mediaService
+          .removePrivateReceipt(createdMediaId)
+          .catch(() => undefined);
       }
 
       throw error;
@@ -341,5 +337,47 @@ export class BulkOrderRequestsController {
     @Param('requestId', ParseIntPipe) requestId: number,
   ) {
     return this.bulkOrderRequestsService.cancel(customerId, requestId);
+  }
+
+  /**
+   * Streams a payment receipt belonging to the authenticated customer.
+   *
+   * @param customerId Authenticated customer identifier.
+   * @param requestId Bulk order request identifier.
+   * @param evidenceId Payment evidence identifier.
+   * @returns The private receipt image.
+   * @throws NotFoundException When the evidence does not belong to the customer
+   * or does not contain a receipt.
+   */
+  @Get(':requestId/payment-evidence/:evidenceId/receipt')
+  @Header('Cache-Control', 'private, no-store, max-age=0')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getPaymentReceipt(
+    @CurrentUser('sub') customerId: number,
+    @Param('requestId', ParseIntPipe) requestId: number,
+    @Param('evidenceId', ParseIntPipe) evidenceId: number,
+  ): Promise<StreamableFile> {
+    const request = await this.bulkOrderRequestsService.findMineById(
+      customerId,
+      requestId,
+    );
+
+    const evidence = request.paymentEvidences.find(
+      (item) => item.id === evidenceId,
+    );
+
+    if (!evidence?.receiptMediaId) {
+      throw new NotFoundException('Payment receipt was not found.');
+    }
+
+    const receipt = await this.mediaService.getPrivateReceipt(
+      evidence.receiptMediaId,
+    );
+
+    return new StreamableFile(receipt.buffer, {
+      type: receipt.mimeType,
+      disposition: 'inline',
+      length: receipt.buffer.length,
+    });
   }
 }

@@ -5,7 +5,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { Repository } from 'typeorm';
 
@@ -38,6 +44,12 @@ export class MediaService {
     'static',
     'media',
   );
+  private readonly privateReceiptDirectory = resolve(
+    process.cwd(),
+    'storage',
+    'private',
+    'payment-receipts',
+  );
 
   constructor(
     @InjectRepository(Media)
@@ -54,23 +66,24 @@ export class MediaService {
   ) {}
 
   /**
-   * Returns a paginated list of media records.
+   * Returns a paginated list of public media records.
    *
-   * Newest uploads are returned first. Soft-deleted records are excluded by
-   * TypeORM's default repository behavior.
+   * Private payment receipts are intentionally excluded from the media library.
    *
    * @param query Validated page and page-size options.
-   * @returns Media records and pagination metadata.
+   * @returns Public media records and pagination metadata.
    */
   async findPage(query: AdminMediaQueryDto) {
-    const [items, total] = await this.mediaRepository.findAndCount({
-      order: {
-        createdAt: 'DESC',
-        id: 'DESC',
-      },
-      skip: query.skip,
-      take: query.limit,
-    });
+    const [items, total] = await this.mediaRepository
+      .createQueryBuilder('media')
+      .where('media.path NOT LIKE :privatePrefix', {
+        privatePrefix: 'private/%',
+      })
+      .orderBy('media.createdAt', 'DESC')
+      .addOrderBy('media.id', 'DESC')
+      .skip(query.skip)
+      .take(query.limit)
+      .getManyAndCount();
 
     return {
       items,
@@ -84,18 +97,20 @@ export class MediaService {
   }
 
   /**
-   * Finds one media record by its database identifier.
+   * Finds one public media record by its identifier.
+   *
+   * Private receipt records are not accessible through the media library.
    *
    * @param id Media identifier.
-   * @returns The requested media record.
-   * @throws NotFoundException When the record does not exist.
+   * @returns The requested public media record.
+   * @throws NotFoundException When the media does not exist or is private.
    */
   async findOne(id: number): Promise<Media> {
     const media = await this.mediaRepository.findOne({
       where: { id },
     });
 
-    if (!media) {
+    if (!media || media.path.startsWith('private/')) {
       throw new NotFoundException(`Media with ID ${id} was not found.`);
     }
 
@@ -364,6 +379,181 @@ export class MediaService {
     if (!absolutePath.startsWith(expectedPrefix)) {
       return;
     }
+
+    if (existsSync(absolutePath)) {
+      unlinkSync(absolutePath);
+    }
+  }
+
+  /**
+   * Absolute directory used exclusively for private payment receipt files.
+   */
+
+  /**
+   * Validates and stores a payment receipt outside the public static directory.
+   *
+   * The database still uses the Media entity so existing payment evidence
+   * relations remain unchanged.
+   *
+   * @param buffer Uploaded image contents.
+   * @param declaredMimeType MIME type reported by the upload client.
+   * @returns The persisted private media record.
+   * @throws BadRequestException When the image is empty or invalid.
+   */
+  async createPrivateReceiptFromBuffer(
+    buffer: Buffer,
+    declaredMimeType: string,
+  ): Promise<Media> {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw new BadRequestException('The uploaded image is empty.');
+    }
+
+    const actualMimeType = this.detectImageMimeType(buffer);
+
+    if (!actualMimeType || actualMimeType !== declaredMimeType) {
+      throw new BadRequestException(
+        'The uploaded file is not a valid image or its content does not match the declared image type.',
+      );
+    }
+
+    const extensions: Record<string, string> = {
+      'image/jpeg': '.jpg',
+      'image/png': '.png',
+      'image/webp': '.webp',
+      'image/gif': '.gif',
+    };
+
+    const extension = extensions[actualMimeType];
+
+    if (!extension) {
+      throw new BadRequestException('Unsupported image file type.');
+    }
+
+    const filename = `${randomUUID()}${extension}`;
+    const absolutePath = resolve(this.privateReceiptDirectory, filename);
+
+    try {
+      mkdirSync(this.privateReceiptDirectory, { recursive: true });
+
+      writeFileSync(absolutePath, buffer, {
+        flag: 'wx',
+        mode: 0o600,
+      });
+
+      const media = this.mediaRepository.create({
+        path: `private/payment-receipts/${filename}`,
+        mimeType: actualMimeType,
+        size: buffer.length,
+        width: null,
+        height: null,
+      });
+
+      return await this.mediaRepository.save(media);
+    } catch (error: unknown) {
+      if (existsSync(absolutePath)) {
+        unlinkSync(absolutePath);
+      }
+
+      throw error;
+    }
+  }
+
+  /**
+   * Reads a private payment receipt after resolving its database media record.
+   *
+   * Only files stored under the dedicated private receipt directory are accepted.
+   *
+   * @param mediaId Private receipt media identifier.
+   * @returns The image buffer and its validated MIME type.
+   * @throws NotFoundException When the receipt or physical file does not exist.
+   */
+  async getPrivateReceipt(
+    mediaId: number,
+  ): Promise<{ buffer: Buffer; mimeType: string }> {
+    const media = await this.mediaRepository.findOne({
+      where: { id: mediaId },
+    });
+
+    if (!media || !media.path.startsWith('private/payment-receipts/')) {
+      throw new NotFoundException('Payment receipt was not found.');
+    }
+
+    const filename = media.path.slice('private/payment-receipts/'.length);
+
+    if (
+      !filename ||
+      filename.includes('/') ||
+      filename.includes('\\') ||
+      filename.includes('..')
+    ) {
+      throw new NotFoundException('Payment receipt was not found.');
+    }
+
+    const absolutePath = resolve(this.privateReceiptDirectory, filename);
+    const expectedPrefix = `${this.privateReceiptDirectory}${sep}`;
+
+    if (!absolutePath.startsWith(expectedPrefix) || !existsSync(absolutePath)) {
+      throw new NotFoundException('Payment receipt file was not found.');
+    }
+
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+
+    if (!media.mimeType || !allowedTypes.includes(media.mimeType)) {
+      throw new NotFoundException('Payment receipt type is invalid.');
+    }
+
+    return {
+      buffer: readFileSync(absolutePath),
+      mimeType: media.mimeType,
+    };
+  }
+
+  /**
+   * Removes a private receipt that has not been attached to payment evidence.
+   *
+   * @param mediaId Private receipt media identifier.
+   * @returns Nothing.
+   * @throws NotFoundException When the media record does not exist.
+   * @throws ConflictException When the receipt is already referenced.
+   */
+  async removePrivateReceipt(mediaId: number): Promise<void> {
+    const media = await this.mediaRepository.findOne({
+      where: { id: mediaId },
+    });
+
+    if (!media || !media.path.startsWith('private/payment-receipts/')) {
+      throw new NotFoundException('Private payment receipt was not found.');
+    }
+
+    const evidenceCount = await this.paymentEvidenceRepository.count({
+      where: { receiptMediaId: mediaId },
+    });
+
+    if (evidenceCount > 0) {
+      throw new ConflictException(
+        'This receipt is already attached to payment evidence.',
+      );
+    }
+
+    const filename = media.path.slice('private/payment-receipts/'.length);
+
+    if (
+      !filename ||
+      filename.includes('/') ||
+      filename.includes('\\') ||
+      filename.includes('..')
+    ) {
+      throw new NotFoundException('Private payment receipt was not found.');
+    }
+
+    const absolutePath = resolve(this.privateReceiptDirectory, filename);
+    const expectedPrefix = `${this.privateReceiptDirectory}${sep}`;
+
+    if (!absolutePath.startsWith(expectedPrefix)) {
+      throw new NotFoundException('Private payment receipt was not found.');
+    }
+
+    await this.mediaRepository.softRemove(media);
 
     if (existsSync(absolutePath)) {
       unlinkSync(absolutePath);

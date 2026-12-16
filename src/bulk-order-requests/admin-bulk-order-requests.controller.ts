@@ -3,10 +3,13 @@ import {
   Body,
   Controller,
   Get,
+  Header,
+  NotFoundException,
   Param,
   ParseIntPipe,
   Patch,
   Post,
+  StreamableFile,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -157,7 +160,7 @@ export class AdminBulkOrderRequestsController {
        * Persist the receipt image and attach its identifier to the evidence DTO.
        */
       if (file) {
-        const media = await this.mediaService.createFromBuffer(
+        const media = await this.mediaService.createPrivateReceiptFromBuffer(
           file.buffer,
           file.mimetype,
         );
@@ -178,7 +181,9 @@ export class AdminBulkOrderRequestsController {
        * Remove the newly uploaded media when evidence submission fails.
        */
       if (createdMediaId !== null) {
-        await this.mediaService.remove(createdMediaId).catch(() => undefined);
+        await this.mediaService
+          .removePrivateReceipt(createdMediaId)
+          .catch(() => undefined);
       }
 
       throw error;
@@ -307,5 +312,42 @@ export class AdminBulkOrderRequestsController {
     @Body() dto: RejectBulkOrderRequestDto,
   ) {
     return this.adminBulkOrderRequestsService.reject(adminId, requestId, dto);
+  }
+
+  /**
+   * Streams a payment receipt after checking administrator access to its request.
+   *
+   * @param requestId Bulk order request identifier.
+   * @param evidenceId Payment evidence identifier.
+   * @returns The private receipt image.
+   * @throws NotFoundException When the evidence or receipt does not exist.
+   */
+  @Get(':requestId/payment-evidence/:evidenceId/receipt')
+  @Permissions('bulk-order-requests.read')
+  @Header('Cache-Control', 'private, no-store, max-age=0')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getPaymentReceipt(
+    @Param('requestId', ParseIntPipe) requestId: number,
+    @Param('evidenceId', ParseIntPipe) evidenceId: number,
+  ): Promise<StreamableFile> {
+    const request = await this.adminBulkOrderRequestsService.findOne(requestId);
+
+    const evidence = request.paymentEvidences.find(
+      (item) => item.id === evidenceId,
+    );
+
+    if (!evidence?.receiptMediaId) {
+      throw new NotFoundException('Payment receipt was not found.');
+    }
+
+    const receipt = await this.mediaService.getPrivateReceipt(
+      evidence.receiptMediaId,
+    );
+
+    return new StreamableFile(receipt.buffer, {
+      type: receipt.mimeType,
+      disposition: 'inline',
+      length: receipt.buffer.length,
+    });
   }
 }
