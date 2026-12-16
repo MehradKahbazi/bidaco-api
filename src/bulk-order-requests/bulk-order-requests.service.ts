@@ -34,11 +34,15 @@ import { InventoryMovementType } from '../inventory/enums/inventory-movement-typ
 import { DiscountsService } from '../discounts/discounts.service';
 
 /**
+ * Defines the private receipt metadata exposed in customer responses.
+ */
+type CustomerReceiptMedia = Pick<Media, 'id' | 'mimeType' | 'size'>;
+
+/**
  * Customer-safe representation of a bulk order request.
  *
  * Internal administrator notes and user relations are intentionally omitted.
- * Delivery information is returned from the immutable request snapshot when
- * available, with legacy relations used for older requests.
+ * Private receipt storage paths are never exposed to customers.
  */
 type CustomerBulkOrderRequest = Omit<
   Pick<
@@ -64,10 +68,15 @@ type CustomerBulkOrderRequest = Omit<
     | 'couponCode'
     | 'discountAmount'
   >,
-  never
+  'paymentEvidences'
 > & {
   address: BulkOrderRequestDeliverySnapshot['address'] | null;
   shippingMethod: BulkOrderRequestDeliverySnapshot['shippingMethod'] | null;
+  paymentEvidences: Array<
+    Omit<BulkOrderRequestPaymentEvidence, 'receiptMedia'> & {
+      receiptMedia: CustomerReceiptMedia | null;
+    }
+  >;
 };
 
 /**
@@ -1172,15 +1181,15 @@ export class BulkOrderRequestsService {
   }
 
   /**
-   * Removes administrator-only fields from a request before returning it
-   * through a customer-facing endpoint.
+   * Removes administrator-only fields and private storage paths
+   * before returning a request through a customer-facing endpoint.
    *
    * @param request Loaded bulk order request.
    * @returns A customer-safe request representation.
    *
    * @remarks
    * Immutable delivery snapshot data takes precedence over current relations.
-   * Legacy requests use normalized values from their saved relations.
+   * Private receipt metadata is restricted to non-sensitive fields.
    */
   private toCustomerRequest(
     request: BulkOrderRequest,
@@ -1228,7 +1237,16 @@ export class BulkOrderRequestsService {
       shippingMethodId: request.shippingMethodId,
       shippingMethod,
       items: request.items,
-      paymentEvidences: request.paymentEvidences,
+      paymentEvidences: request.paymentEvidences.map((evidence) => ({
+        ...evidence,
+        receiptMedia: evidence.receiptMedia
+          ? {
+              id: evidence.receiptMedia.id,
+              mimeType: evidence.receiptMedia.mimeType,
+              size: evidence.receiptMedia.size,
+            }
+          : null,
+      })),
       trackingNumber: request.trackingNumber,
       shippedAt: request.shippedAt,
       deliveredAt: request.deliveredAt,

@@ -26,17 +26,27 @@ import { ShipBulkOrderRequestDto } from './dto/ship-bulk-order-request.dto';
 import { DiscountsService } from '../discounts/discounts.service';
 
 /**
+ * Defines the private receipt metadata exposed in administrator responses.
+ */
+type AdminReceiptMedia = Pick<Media, 'id' | 'mimeType' | 'size'>;
+
+/**
  * Administrator-safe response representation of a bulk order request.
  *
- * Delivery relations are normalized to immutable snapshot structures
- * instead of exposing mutable TypeORM relation entities.
+ * Delivery relations are normalized to immutable snapshot structures.
+ * Private receipt storage paths are never exposed in API responses.
  */
 type AdminBulkOrderRequest = Omit<
   BulkOrderRequest,
-  'address' | 'shippingMethod'
+  'address' | 'shippingMethod' | 'paymentEvidences'
 > & {
   address: BulkOrderRequestDeliverySnapshot['address'] | null;
   shippingMethod: BulkOrderRequestDeliverySnapshot['shippingMethod'] | null;
+  paymentEvidences: Array<
+    Omit<BulkOrderRequestPaymentEvidence, 'receiptMedia'> & {
+      receiptMedia: AdminReceiptMedia | null;
+    }
+  >;
 };
 
 /**
@@ -715,15 +725,14 @@ export class AdminBulkOrderRequestsService {
   }
 
   /**
-   * Creates an administrator response using immutable delivery information.
+   * Converts a loaded request into its administrator response representation.
    *
-   * @param request Bulk order request with delivery relations loaded.
-   * @returns Normalized request with snapshot-based delivery information.
+   * @param request Loaded bulk order request.
+   * @returns Normalized administrator response without private storage paths.
    *
    * @remarks
-   * Snapshot values take precedence over mutable database relations.
+   * Delivery information is normalized from immutable snapshots.
    * Legacy requests without snapshots use their original saved relations.
-   *
    * The original TypeORM entity is never mutated.
    */
   private toAdminRequest(request: BulkOrderRequest): AdminBulkOrderRequest {
@@ -758,6 +767,16 @@ export class AdminBulkOrderRequestsService {
       ...request,
       address,
       shippingMethod,
+      paymentEvidences: request.paymentEvidences.map((evidence) => ({
+        ...evidence,
+        receiptMedia: evidence.receiptMedia
+          ? {
+              id: evidence.receiptMedia.id,
+              mimeType: evidence.receiptMedia.mimeType,
+              size: evidence.receiptMedia.size,
+            }
+          : null,
+      })),
     };
   }
   /**
