@@ -28,6 +28,56 @@ import { CheckoutPurchaseMode } from '../common/enums/checkout-purchase-mode.enu
 import { DiscountsService } from '../discounts/discounts.service';
 
 /**
+ * Customer-facing order item snapshot.
+ */
+interface CustomerOrderItemResponse {
+  id: number;
+  productId: number | null;
+  variantId: number | null;
+  productName: string;
+  sku: string;
+  variantTitle: string | null;
+  quantity: number;
+  unitPrice: string;
+  totalPrice: string;
+}
+
+/**
+ * Customer-facing immutable shipping address snapshot.
+ */
+interface CustomerOrderShippingAddressResponse {
+  id: number;
+  receiverName: string;
+  mobile: string;
+  province: string;
+  city: string;
+  postalCode: string;
+  address: string;
+}
+
+/**
+ * Explicit allowlist of fields exposed through customer order endpoints.
+ */
+interface CustomerOrderResponse {
+  id: number;
+  orderNumber: string;
+  status: OrderStatus;
+  subtotal: string;
+  shippingAmount: string;
+  discountAmount: string;
+  totalAmount: string;
+  note: string | null;
+  confirmedAt: Date | null;
+  shippedAt: Date | null;
+  deliveredAt: Date | null;
+  canceledAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  items: CustomerOrderItemResponse[];
+  shippingAddress: CustomerOrderShippingAddressResponse | null;
+}
+
+/**
  * Handles customer order creation and inventory reservation.
  *
  * Orders are created exclusively from eligible cart items. Items whose
@@ -102,7 +152,7 @@ export class OrdersService {
    *
    * @param userId - Authenticated customer's identifier.
    * @param dto - Checkout address, shipping method, coupon, and idempotency data.
-   * @returns Created order with items, address snapshot, and shipment.
+   * @returns Created order with customer-visible fields only.
    * @throws NotFoundException If the customer or delivery address is unavailable.
    * @throws BadRequestException If the cart, shipping method, coupon, or order is invalid.
    * @throws ConflictException If the idempotency payload or cart has changed.
@@ -111,7 +161,10 @@ export class OrdersService {
    * Order creation, coupon reservation, shipment creation, inventory
    * reservation, and cart updates are committed as one transaction.
    */
-  async createOrder(userId: number, dto: CreateOrderDto): Promise<Order> {
+  async createOrder(
+    userId: number,
+    dto: CreateOrderDto,
+  ): Promise<CustomerOrderResponse> {
     const purchaseMode = dto.purchaseMode ?? CheckoutPurchaseMode.SPLIT;
 
     if (purchaseMode === CheckoutPurchaseMode.ALL_BULK) {
@@ -136,262 +189,267 @@ export class OrdersService {
       )
       .digest('hex');
 
-    return this.dataSource.transaction(async (manager): Promise<Order> => {
-      const user = await manager
-        .getRepository(User)
-        .createQueryBuilder('user')
-        .where('user.id = :userId', { userId })
-        .setLock('pessimistic_write')
-        .getOne();
+    return this.dataSource.transaction(
+      async (manager): Promise<CustomerOrderResponse> => {
+        const user = await manager
+          .getRepository(User)
+          .createQueryBuilder('user')
+          .where('user.id = :userId', { userId })
+          .setLock('pessimistic_write')
+          .getOne();
 
-      if (!user) {
-        throw new NotFoundException('Customer was not found.');
-      }
+        if (!user) {
+          throw new NotFoundException('Customer was not found.');
+        }
 
-      /**
-       * Return a previous successful checkout before reading the current cart.
-       */
-      const existingOrder = await manager.getRepository(Order).findOne({
-        where: {
-          user: { id: userId },
-          idempotencyKey: dto.idempotencyKey,
-        },
-        relations: {
-          items: true,
-          address: true,
-          shippingAddress: true,
-          shipments: {
-            shippingMethod: true,
+        /**
+         * Return a previous successful checkout before reading the current cart.
+         */
+        const existingOrder = await manager.getRepository(Order).findOne({
+          where: {
+            user: { id: userId },
+            idempotencyKey: dto.idempotencyKey,
           },
-        },
-      });
+          relations: {
+            items: true,
+            address: true,
+            shippingAddress: true,
+            shipments: {
+              shippingMethod: true,
+            },
+          },
+        });
 
-      if (existingOrder) {
-        if (existingOrder.idempotencyPayloadHash !== payloadHash) {
-          throw new ConflictException(
-            'This idempotency key has already been used with a different order payload.',
+        if (existingOrder) {
+          if (existingOrder.idempotencyPayloadHash !== payloadHash) {
+            throw new ConflictException(
+              'This idempotency key has already been used with a different order payload.',
+            );
+          }
+
+          return this.toCustomerOrderResponse(existingOrder);
+        }
+
+        const shippingMethod = await manager
+          .getRepository(ShippingMethod)
+          .createQueryBuilder('shippingMethod')
+          .where('shippingMethod.id = :shippingMethodId', {
+            shippingMethodId: dto.shippingMethodId,
+          })
+          .andWhere('shippingMethod.active = :active', {
+            active: true,
+          })
+          .setLock('pessimistic_write')
+          .getOne();
+
+        if (!shippingMethod) {
+          throw new BadRequestException(
+            'The selected shipping method is unavailable. Please select another method.',
           );
         }
 
-        return existingOrder;
-      }
+        const shippingAmount = BigInt(shippingMethod.price);
 
-      const shippingMethod = await manager
-        .getRepository(ShippingMethod)
-        .createQueryBuilder('shippingMethod')
-        .where('shippingMethod.id = :shippingMethodId', {
-          shippingMethodId: dto.shippingMethodId,
-        })
-        .andWhere('shippingMethod.active = :active', {
-          active: true,
-        })
-        .setLock('pessimistic_write')
-        .getOne();
+        if (shippingAmount < 0n) {
+          throw new BadRequestException(
+            'The selected shipping method has an invalid price.',
+          );
+        }
 
-      if (!shippingMethod) {
-        throw new BadRequestException(
-          'The selected shipping method is unavailable. Please select another method.',
+        const cart = await this.lockCustomerCart(manager, userId);
+        const cartItems = await this.lockCartItems(manager, cart.id);
+
+        if (cartItems.length === 0) {
+          throw new BadRequestException('Your cart is empty.');
+        }
+
+        const onlineItems = cartItems.filter(
+          (item) => item.quantity <= item.variant.maxOnlineOrderQuantity,
         );
-      }
 
-      const shippingAmount = BigInt(shippingMethod.price);
+        if (onlineItems.length === 0) {
+          throw new BadRequestException(
+            'Your cart does not contain any items eligible for online ordering. Please use the bulk order request process.',
+          );
+        }
 
-      if (shippingAmount < 0n) {
-        throw new BadRequestException(
-          'The selected shipping method has an invalid price.',
+        const actualCartFingerprint = this.createCartFingerprint(onlineItems);
+
+        if (actualCartFingerprint !== dto.cartFingerprint.toLowerCase()) {
+          throw new ConflictException(
+            'Your cart has changed since checkout started. Please refresh your cart and try again.',
+          );
+        }
+
+        const address = await this.findCustomerAddress(
+          manager,
+          userId,
+          dto.addressId,
         );
-      }
 
-      const cart = await this.lockCustomerCart(manager, userId);
-      const cartItems = await this.lockCartItems(manager, cart.id);
+        this.validateOnlineItems(onlineItems);
 
-      if (cartItems.length === 0) {
-        throw new BadRequestException('Your cart is empty.');
-      }
-
-      const onlineItems = cartItems.filter(
-        (item) => item.quantity <= item.variant.maxOnlineOrderQuantity,
-      );
-
-      if (onlineItems.length === 0) {
-        throw new BadRequestException(
-          'Your cart does not contain any items eligible for online ordering. Please use the bulk order request process.',
+        const allocations = await this.prepareInventoryAllocations(
+          manager,
+          onlineItems,
         );
-      }
 
-      const actualCartFingerprint = this.createCartFingerprint(onlineItems);
+        const subtotal = this.calculateSubtotal(onlineItems);
+        const subtotalAmount = BigInt(subtotal);
+        const totalBeforeDiscount = subtotalAmount + shippingAmount;
 
-      if (actualCartFingerprint !== dto.cartFingerprint.toLowerCase()) {
-        throw new ConflictException(
-          'Your cart has changed since checkout started. Please refresh your cart and try again.',
-        );
-      }
+        const orderRepository = manager.getRepository(Order);
 
-      const address = await this.findCustomerAddress(
-        manager,
-        userId,
-        dto.addressId,
-      );
-
-      this.validateOnlineItems(onlineItems);
-
-      const allocations = await this.prepareInventoryAllocations(
-        manager,
-        onlineItems,
-      );
-
-      const subtotal = this.calculateSubtotal(onlineItems);
-      const subtotalAmount = BigInt(subtotal);
-      const totalBeforeDiscount = subtotalAmount + shippingAmount;
-
-      const orderRepository = manager.getRepository(Order);
-
-      const order = orderRepository.create({
-        orderNumber: this.generateOrderNumber(),
-        idempotencyKey: dto.idempotencyKey,
-        idempotencyPayloadHash: payloadHash,
-        user: { id: userId },
-        addressId: address.id,
-        address,
-        status: OrderStatus.PENDING,
-        subtotal,
-        shippingAmount: shippingAmount.toString(),
-        discountAmount: '0',
-        totalAmount: totalBeforeDiscount.toString(),
-        couponId: null,
-        couponCode: null,
-        note: dto.customerNote?.trim() || null,
-      });
-
-      const savedOrder = await orderRepository.save(order);
-
-      /**
-       * Split the complete cart into retail and bulk portions.
-       *
-       * The shared coupon reservation must evaluate the combined checkout
-       * subtotal, even though this operation creates only the online order.
-       */
-      const bulkItems = cartItems.filter(
-        (item) => item.quantity > item.variant.maxOnlineOrderQuantity,
-      );
-
-      /**
-       * Reserve or attach the coupon usage for the complete checkout.
-       *
-       * The same checkout key is used by the bulk request operation.
-       * Only the retail discount is deducted from this online order.
-       */
-      const couponResult = await this.discountsService.reserveForCheckout(
-        manager,
-        userId,
-        dto.checkoutIdempotencyKey,
-        couponCode ?? undefined,
-        onlineItems,
-        bulkItems,
-        savedOrder.id,
-      );
-
-      const discountAmount = BigInt(couponResult.retailDiscountAmount);
-      const finalTotal = totalBeforeDiscount - discountAmount;
-
-      if (finalTotal < 0n) {
-        throw new BadRequestException(
-          'The calculated discount cannot exceed the order total.',
-        );
-      }
-
-      savedOrder.couponId = couponResult.couponId;
-      savedOrder.couponCode = couponResult.couponCode;
-      savedOrder.discountAmount = couponResult.retailDiscountAmount;
-      savedOrder.totalAmount = finalTotal.toString();
-
-      /**
-       * Zero-total orders do not require a payment attempt.
-       * They are confirmed directly and their shared coupon usage is consumed.
-       */
-      const isFreeOrder = finalTotal === 0n;
-
-      if (isFreeOrder) {
-        savedOrder.status = OrderStatus.CONFIRMED;
-        savedOrder.confirmedAt = new Date();
-      }
-
-      await orderRepository.save(savedOrder);
-
-      if (isFreeOrder) {
-        await this.discountsService.consumeReservation(manager, savedOrder.id);
-      }
-
-      const orderItemRepository = manager.getRepository(OrderItem);
-
-      const orderItems: OrderItem[] = onlineItems.map((cartItem) => {
-        const unitPrice = cartItem.variant.price;
-        const totalPrice = (
-          BigInt(unitPrice) * BigInt(cartItem.quantity)
-        ).toString();
-
-        return orderItemRepository.create({
-          order: savedOrder,
-          productId: cartItem.variant.productId,
-          variantId: cartItem.variant.id,
-          variant: cartItem.variant,
-          productName: cartItem.variant.product.name,
-          sku: cartItem.variant.sku,
-          variantTitle: null,
-          quantity: cartItem.quantity,
-          unitPrice,
-          totalPrice,
+        const order = orderRepository.create({
+          orderNumber: this.generateOrderNumber(),
+          idempotencyKey: dto.idempotencyKey,
+          idempotencyPayloadHash: payloadHash,
+          user: { id: userId },
+          addressId: address.id,
+          address,
+          status: OrderStatus.PENDING,
+          subtotal,
+          shippingAmount: shippingAmount.toString(),
+          discountAmount: '0',
+          totalAmount: totalBeforeDiscount.toString(),
+          couponId: null,
+          couponCode: null,
+          note: dto.customerNote?.trim() || null,
         });
-      });
 
-      const savedItems = await orderItemRepository.save(orderItems);
+        const savedOrder = await orderRepository.save(order);
 
-      const shippingAddressRepository =
-        manager.getRepository(OrderShippingAddress);
+        /**
+         * Split the complete cart into retail and bulk portions.
+         *
+         * The shared coupon reservation must evaluate the combined checkout
+         * subtotal, even though this operation creates only the online order.
+         */
+        const bulkItems = cartItems.filter(
+          (item) => item.quantity > item.variant.maxOnlineOrderQuantity,
+        );
 
-      const shippingAddress = shippingAddressRepository.create({
-        order: savedOrder,
-        receiverName: address.receiverName,
-        mobile: address.mobile,
-        province: address.province,
-        city: address.city,
-        postalCode: address.postalCode,
-        address: address.address,
-      });
+        /**
+         * Reserve or attach the coupon usage for the complete checkout.
+         *
+         * The same checkout key is used by the bulk request operation.
+         * Only the retail discount is deducted from this online order.
+         */
+        const couponResult = await this.discountsService.reserveForCheckout(
+          manager,
+          userId,
+          dto.checkoutIdempotencyKey,
+          couponCode ?? undefined,
+          onlineItems,
+          bulkItems,
+          savedOrder.id,
+        );
 
-      const savedShippingAddress =
-        await shippingAddressRepository.save(shippingAddress);
+        const discountAmount = BigInt(couponResult.retailDiscountAmount);
+        const finalTotal = totalBeforeDiscount - discountAmount;
 
-      const shipmentRepository = manager.getRepository(OrderShipment);
+        if (finalTotal < 0n) {
+          throw new BadRequestException(
+            'The calculated discount cannot exceed the order total.',
+          );
+        }
 
-      const shipment = shipmentRepository.create({
-        order: savedOrder,
-        shippingMethod,
-        status: ShipmentStatus.PENDING,
-        trackingNumber: null,
-        shippedAt: null,
-        deliveredAt: null,
-      });
+        savedOrder.couponId = couponResult.couponId;
+        savedOrder.couponCode = couponResult.couponCode;
+        savedOrder.discountAmount = couponResult.retailDiscountAmount;
+        savedOrder.totalAmount = finalTotal.toString();
 
-      const savedShipment = await shipmentRepository.save(shipment);
+        /**
+         * Zero-total orders do not require a payment attempt.
+         * They are confirmed directly and their shared coupon usage is consumed.
+         */
+        const isFreeOrder = finalTotal === 0n;
 
-      await this.reserveInventory(manager, savedOrder.id, allocations);
+        if (isFreeOrder) {
+          savedOrder.status = OrderStatus.CONFIRMED;
+          savedOrder.confirmedAt = new Date();
+        }
 
-      /**
-       * Only online-eligible items are removed.
-       * Above-limit cart items remain available for bulk ordering.
-       */
-      await manager
-        .getRepository(CartItem)
-        .delete(onlineItems.map((item) => item.id));
+        await orderRepository.save(savedOrder);
 
-      savedOrder.items = savedItems;
-      savedOrder.address = address;
-      savedOrder.shippingAddress = savedShippingAddress;
-      savedOrder.shipments = [savedShipment];
+        if (isFreeOrder) {
+          await this.discountsService.consumeReservation(
+            manager,
+            savedOrder.id,
+          );
+        }
 
-      return savedOrder;
-    });
+        const orderItemRepository = manager.getRepository(OrderItem);
+
+        const orderItems: OrderItem[] = onlineItems.map((cartItem) => {
+          const unitPrice = cartItem.variant.price;
+          const totalPrice = (
+            BigInt(unitPrice) * BigInt(cartItem.quantity)
+          ).toString();
+
+          return orderItemRepository.create({
+            order: savedOrder,
+            productId: cartItem.variant.productId,
+            variantId: cartItem.variant.id,
+            variant: cartItem.variant,
+            productName: cartItem.variant.product.name,
+            sku: cartItem.variant.sku,
+            variantTitle: null,
+            quantity: cartItem.quantity,
+            unitPrice,
+            totalPrice,
+          });
+        });
+
+        const savedItems = await orderItemRepository.save(orderItems);
+
+        const shippingAddressRepository =
+          manager.getRepository(OrderShippingAddress);
+
+        const shippingAddress = shippingAddressRepository.create({
+          order: savedOrder,
+          receiverName: address.receiverName,
+          mobile: address.mobile,
+          province: address.province,
+          city: address.city,
+          postalCode: address.postalCode,
+          address: address.address,
+        });
+
+        const savedShippingAddress =
+          await shippingAddressRepository.save(shippingAddress);
+
+        const shipmentRepository = manager.getRepository(OrderShipment);
+
+        const shipment = shipmentRepository.create({
+          order: savedOrder,
+          shippingMethod,
+          status: ShipmentStatus.PENDING,
+          trackingNumber: null,
+          shippedAt: null,
+          deliveredAt: null,
+        });
+
+        const savedShipment = await shipmentRepository.save(shipment);
+
+        await this.reserveInventory(manager, savedOrder.id, allocations);
+
+        /**
+         * Only online-eligible items are removed.
+         * Above-limit cart items remain available for bulk ordering.
+         */
+        await manager
+          .getRepository(CartItem)
+          .delete(onlineItems.map((item) => item.id));
+
+        savedOrder.items = savedItems;
+        savedOrder.address = address;
+        savedOrder.shippingAddress = savedShippingAddress;
+        savedOrder.shipments = [savedShipment];
+
+        return this.toCustomerOrderResponse(savedOrder);
+      },
+    );
   }
 
   /**
@@ -744,53 +802,56 @@ export class OrdersService {
   }
 
   /**
-   * Cancels a pending order and releases its reserved inventory and coupon.
+   * Cancels a pending order owned by the authenticated customer.
    *
    * @param userId - Authenticated customer's identifier.
    * @param orderId - Identifier of the order to cancel.
-   * @returns The canceled order.
+   * @returns Updated order with customer-visible fields only.
    * @throws NotFoundException If the order does not belong to the customer.
-   * @throws ConflictException If the order cannot be canceled in its current state.
+   * @throws ConflictException If the order cannot be canceled.
    *
    * @remarks
-   * The order row is locked during the transaction to prevent concurrent
-   * cancellation and duplicate inventory or coupon release operations.
-   * Paid orders must follow the payment and refund workflow.
-   *
-   * Inventory reservations, shipment cancellation, coupon release,
-   * and order status updates are committed atomically.
+   * Inventory reservations, shipments, coupon reservations, and order status
+   * are updated within one database transaction.
    */
-  async cancelOrder(userId: number, orderId: number): Promise<Order> {
-    return this.dataSource.transaction(async (manager): Promise<Order> => {
-      const order = await manager
-        .getRepository(Order)
-        .createQueryBuilder('order')
-        .innerJoin('order.user', 'user')
-        .where('order.id = :orderId', { orderId })
-        .andWhere('user.id = :userId', { userId })
-        .setLock('pessimistic_write')
-        .getOne();
+  async cancelOrder(
+    userId: number,
+    orderId: number,
+  ): Promise<CustomerOrderResponse> {
+    return this.dataSource.transaction(
+      async (manager): Promise<CustomerOrderResponse> => {
+        const order = await manager
+          .getRepository(Order)
+          .createQueryBuilder('order')
+          .innerJoin('order.user', 'user')
+          .where('order.id = :orderId', { orderId })
+          .andWhere('user.id = :userId', { userId })
+          .setLock('pessimistic_write')
+          .getOne();
 
-      if (!order) {
-        throw new NotFoundException('Order not found.');
-      }
+        if (!order) {
+          throw new NotFoundException('Order not found.');
+        }
 
-      if (order.status !== OrderStatus.PENDING) {
-        throw new ConflictException(
-          'Only pending orders can be canceled through this operation.',
-        );
-      }
+        if (order.status !== OrderStatus.PENDING) {
+          throw new ConflictException(
+            'Only pending orders can be canceled through this operation.',
+          );
+        }
 
-      await this.releaseReservedInventory(manager, order.id);
-      await this.cancelOrderShipments(manager, order.id);
+        await this.releaseReservedInventory(manager, order.id);
+        await this.cancelOrderShipments(manager, order.id);
 
-      await this.discountsService.releaseReservation(manager, order.id);
+        await this.discountsService.releaseReservation(manager, order.id);
 
-      order.status = OrderStatus.CANCELED;
-      order.canceledAt = new Date();
+        order.status = OrderStatus.CANCELED;
+        order.canceledAt = new Date();
 
-      return manager.getRepository(Order).save(order);
-    });
+        const savedOrder = await manager.getRepository(Order).save(order);
+
+        return this.toCustomerOrderResponse(savedOrder);
+      },
+    );
   }
 
   /**
@@ -981,13 +1042,24 @@ export class OrdersService {
    *
    * @param userId - Authenticated customer's identifier.
    * @param query - Pagination and optional status filters.
-   * @returns Paginated orders and pagination metadata.
+   * @returns Paginated customer orders and pagination metadata.
    *
    * @remarks
    * Results are ordered by creation date, newest first.
    * Only orders belonging to the authenticated customer are returned.
    */
-  async getCustomerOrders(userId: number, query: GetOrdersQueryDto) {
+  async getCustomerOrders(
+    userId: number,
+    query: GetOrdersQueryDto,
+  ): Promise<{
+    data: CustomerOrderResponse[];
+    meta: {
+      page: number;
+      limit: number;
+      total: number;
+      totalPages: number;
+    };
+  }> {
     const page = query.page ?? 1;
     const limit = query.limit ?? 10;
 
@@ -1011,7 +1083,7 @@ export class OrdersService {
     const [orders, total] = await queryBuilder.getManyAndCount();
 
     return {
-      data: orders,
+      data: orders.map((order) => this.toCustomerOrderResponse(order)),
       meta: {
         page,
         limit,
@@ -1026,22 +1098,23 @@ export class OrdersService {
    *
    * @param userId - Authenticated customer's identifier.
    * @param orderId - Identifier of the requested order.
-   * @returns Order including its items and shipping address.
+   * @returns Customer-visible order details.
    * @throws NotFoundException If the order does not belong to the customer.
    *
    * @remarks
    * Ownership is checked directly in the database query to prevent
    * customers from accessing other customers' orders.
    */
-  async getCustomerOrderById(userId: number, orderId: number): Promise<Order> {
+  async getCustomerOrderById(
+    userId: number,
+    orderId: number,
+  ): Promise<CustomerOrderResponse> {
     const order = await this.dataSource
       .getRepository(Order)
       .createQueryBuilder('order')
       .innerJoin('order.user', 'user')
       .leftJoinAndSelect('order.items', 'item')
       .leftJoinAndSelect('order.shippingAddress', 'shippingAddress')
-      .leftJoinAndSelect('order.shipments', 'shipment')
-      .leftJoinAndSelect('shipment.shippingMethod', 'shippingMethod')
       .where('order.id = :orderId', { orderId })
       .andWhere('user.id = :userId', { userId })
       .getOne();
@@ -1050,7 +1123,7 @@ export class OrdersService {
       throw new NotFoundException('Order not found.');
     }
 
-    return order;
+    return this.toCustomerOrderResponse(order);
   }
 
   /**
@@ -1113,5 +1186,52 @@ export class OrdersService {
     }
 
     await shipmentRepository.save(shipments);
+  }
+
+  /**
+   * Maps an order entity to the explicitly allowed customer response contract.
+   *
+   * @param order - Order entity loaded by a customer-facing operation.
+   * @returns Order data containing only customer-visible fields.
+   */
+  private toCustomerOrderResponse(order: Order): CustomerOrderResponse {
+    return {
+      id: order.id,
+      orderNumber: order.orderNumber,
+      status: order.status,
+      subtotal: order.subtotal,
+      shippingAmount: order.shippingAmount,
+      discountAmount: order.discountAmount,
+      totalAmount: order.totalAmount,
+      note: order.note,
+      confirmedAt: order.confirmedAt,
+      shippedAt: order.shippedAt,
+      deliveredAt: order.deliveredAt,
+      canceledAt: order.canceledAt,
+      createdAt: order.createdAt,
+      updatedAt: order.updatedAt,
+      items: (order.items ?? []).map((item) => ({
+        id: item.id,
+        productId: item.productId,
+        variantId: item.variantId,
+        productName: item.productName,
+        sku: item.sku,
+        variantTitle: item.variantTitle,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        totalPrice: item.totalPrice,
+      })),
+      shippingAddress: order.shippingAddress
+        ? {
+            id: order.shippingAddress.id,
+            receiverName: order.shippingAddress.receiverName,
+            mobile: order.shippingAddress.mobile,
+            province: order.shippingAddress.province,
+            city: order.shippingAddress.city,
+            postalCode: order.shippingAddress.postalCode,
+            address: order.shippingAddress.address,
+          }
+        : null,
+    };
   }
 }
