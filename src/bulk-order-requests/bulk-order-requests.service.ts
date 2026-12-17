@@ -1044,10 +1044,11 @@ export class BulkOrderRequestsService {
    * @throws ConflictException If the tracking number is already
    * registered for the same request or a receipt image already exists.
    */
+
   async submitPaymentEvidence(
     customerId: number,
     requestId: number,
-    dto: CreatePaymentEvidenceDto,
+    dto: CreatePaymentEvidenceDto & { receiptMediaId?: number | null },
   ): Promise<BulkOrderRequestPaymentEvidence> {
     const trackingNumber = dto.trackingNumber?.trim() || null;
     const description = dto.description?.trim() || null;
@@ -1091,7 +1092,7 @@ export class BulkOrderRequestsService {
       }
 
       /**
-       * Prevent reusing a tracking number within the same request.
+       * Prevents reusing a tracking number within the same request.
        * Comparison is case-insensitive and ignores surrounding whitespace.
        */
       if (trackingNumber) {
@@ -1113,7 +1114,7 @@ export class BulkOrderRequestsService {
       }
 
       /**
-       * Only one receipt image is allowed for the entire bulk request.
+       * Allows only one receipt image for the entire bulk order request.
        * All payment slips must be combined into that image.
        */
       if (receiptMediaId) {
@@ -1131,16 +1132,27 @@ export class BulkOrderRequestsService {
           );
         }
 
+        /**
+         * Retrieves the media record and verifies that it belongs
+         * to the private payment receipt storage.
+         */
         const receiptMedia = await manager.getRepository(Media).findOne({
           where: { id: receiptMediaId },
           select: {
             id: true,
             mimeType: true,
+            path: true,
           },
         });
 
         if (!receiptMedia) {
           throw new NotFoundException('Payment receipt image was not found.');
+        }
+
+        if (!receiptMedia.path?.startsWith('private/payment-receipts/')) {
+          throw new BadRequestException(
+            'The selected file is not a private payment receipt.',
+          );
         }
 
         const allowedReceiptTypes = [

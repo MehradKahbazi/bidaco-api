@@ -170,10 +170,11 @@ export class AdminBulkOrderRequestsService {
    * Newly submitted evidence starts with PENDING status and moves the request to
    * PAYMENT_UNDER_REVIEW.
    */
+
   async submitPaymentEvidence(
     adminId: number,
     requestId: number,
-    dto: CreatePaymentEvidenceDto,
+    dto: CreatePaymentEvidenceDto & { receiptMediaId?: number | null },
   ): Promise<BulkOrderRequestPaymentEvidence> {
     const trackingNumber = dto.trackingNumber?.trim() || null;
     const description = dto.description?.trim() || null;
@@ -236,19 +237,26 @@ export class AdminBulkOrderRequestsService {
         }
 
         /**
-         * Retrieves the receipt media record to verify its existence
-         * and determine whether its MIME type is supported.
+         * Retrieves the media record and verifies that it belongs
+         * to the private payment receipt storage.
          */
         const receiptMedia = await manager.getRepository(Media).findOne({
           where: { id: receiptMediaId },
           select: {
             id: true,
             mimeType: true,
+            path: true,
           },
         });
 
         if (!receiptMedia) {
           throw new NotFoundException('تصویر رسید پرداخت پیدا نشد.');
+        }
+
+        if (!receiptMedia.path?.startsWith('private/payment-receipts/')) {
+          throw new BadRequestException(
+            'فایل انتخاب‌شده، رسید پرداخت خصوصی معتبری نیست.',
+          );
         }
 
         /**

@@ -104,19 +104,18 @@ export class AdminBulkOrderRequestsController {
   }
 
   /**
-   * Adds payment evidence and an optional receipt image to a request
-   * on behalf of the authenticated administrator.
+   * Adds payment evidence and an optional private receipt image
+   * on behalf of an administrator.
    *
-   * @param adminId Identifier of the authenticated administrator.
-   * @param requestId Identifier of the target request.
-   * @param dto Payment tracking information and optional description.
-   * @param file Optional receipt image held in memory.
+   * @param adminId - Authenticated administrator identifier.
+   * @param requestId - Target bulk order request identifier.
+   * @param dto - Payment tracking information and description.
+   * @param file - Optional receipt image uploaded with the evidence.
    * @returns The newly created payment evidence.
    *
    * @remarks
-   * The uploaded image is persisted before evidence submission.
-   * If submission fails, the newly created media record and physical file
-   * are removed to prevent orphaned uploads.
+   * Receipt media identifiers are generated exclusively by the server.
+   * Newly created media is removed if evidence submission fails.
    */
   @Post(':requestId/payment-evidence')
   @Permissions('bulk-order-requests.create')
@@ -156,9 +155,6 @@ export class AdminBulkOrderRequestsController {
     let createdMediaId: number | null = null;
 
     try {
-      /**
-       * Persist the receipt image and attach its identifier to the evidence DTO.
-       */
       if (file) {
         const media = await this.mediaService.createPrivateReceiptFromBuffer(
           file.buffer,
@@ -173,13 +169,12 @@ export class AdminBulkOrderRequestsController {
         requestId,
         {
           ...dto,
-          ...(createdMediaId ? { receiptMediaId: createdMediaId } : {}),
+          ...(createdMediaId !== null
+            ? { receiptMediaId: createdMediaId }
+            : {}),
         },
       );
     } catch (error: unknown) {
-      /**
-       * Remove the newly uploaded media when evidence submission fails.
-       */
       if (createdMediaId !== null) {
         await this.mediaService
           .removePrivateReceipt(createdMediaId)

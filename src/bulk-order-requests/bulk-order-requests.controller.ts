@@ -200,18 +200,16 @@ export class BulkOrderRequestsController {
    * Submits payment evidence and an optional receipt image
    * for a bulk order request owned by the authenticated customer.
    *
-   * @param customerId ID of the authenticated customer.
-   * @param requestId ID of the target bulk order request.
-   * @param dto Payment tracking number, receipt media reference, and description.
-   * @param file Optional receipt image held in memory.
-   * @returns The newly created payment evidence record.
-   *
-   * @throws BadRequestException When the uploaded receipt is invalid.
+   * @param customerId - Authenticated customer identifier.
+   * @param requestId - Target bulk order request identifier.
+   * @param dto - Payment tracking information and description.
+   * @param file - Optional receipt image uploaded with the evidence.
+   * @returns The newly created payment evidence.
    *
    * @remarks
-   * The receipt image is persisted only after request ownership and status
-   * have been validated. If evidence submission fails after media creation,
-   * the newly created media record and its physical file are removed.
+   * Receipt media identifiers are generated exclusively by the server.
+   * The uploaded file and evidence record are associated within this flow.
+   * Newly created media is removed if evidence submission fails.
    */
   @Post(':requestId/payment-evidence')
   @ApiOperation({ summary: 'Submit payment evidence for a bulk order request' })
@@ -250,9 +248,6 @@ export class BulkOrderRequestsController {
     @Body() dto: CreatePaymentEvidenceDto,
     @UploadedFile() file?: Express.Multer.File,
   ): Promise<BulkOrderRequestPaymentEvidence> {
-    /**
-     * Validate request ownership and status before persisting an uploaded file.
-     */
     const request = await this.bulkOrderRequestsService.findMineById(
       customerId,
       requestId,
@@ -276,9 +271,6 @@ export class BulkOrderRequestsController {
     let createdMediaId: number | null = null;
 
     try {
-      /**
-       * Persist the uploaded receipt and attach its identifier to the DTO.
-       */
       if (file) {
         const media = await this.mediaService.createPrivateReceiptFromBuffer(
           file.buffer,
@@ -293,13 +285,12 @@ export class BulkOrderRequestsController {
         requestId,
         {
           ...dto,
-          ...(createdMediaId ? { receiptMediaId: createdMediaId } : {}),
+          ...(createdMediaId !== null
+            ? { receiptMediaId: createdMediaId }
+            : {}),
         },
       );
     } catch (error: unknown) {
-      /**
-       * Remove the newly uploaded media when evidence submission fails.
-       */
       if (createdMediaId !== null) {
         await this.mediaService
           .removePrivateReceipt(createdMediaId)
