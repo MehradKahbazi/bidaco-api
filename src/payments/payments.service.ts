@@ -19,6 +19,34 @@ import { PaymentStatus } from './enums/payment-status.enum';
 import { ConfigService } from '@nestjs/config';
 
 /**
+ * Transaction fields exposed to administrative payment viewers.
+ */
+interface AdminPaymentTransactionResponse {
+  id: number;
+  action: string;
+  status: string | null;
+  gatewayReference: string | null;
+  note: string | null;
+  createdAt: Date;
+}
+
+/**
+ * Explicit allowlist of fields exposed through administrative payment details.
+ */
+interface AdminPaymentResponse {
+  id: number;
+  paymentMethod: PaymentMethod;
+  gateway: PaymentGateway | null;
+  status: PaymentStatus;
+  amount: string;
+  authority: string | null;
+  transactionId: string | null;
+  paidAt: Date | null;
+  createdAt: Date;
+  transactions: AdminPaymentTransactionResponse[];
+}
+
+/**
  * Handles online payment processing, customer payment history,
  * administrative payment queries, and payment transaction records.
  *
@@ -278,10 +306,21 @@ export class PaymentsService {
   /**
    * Retrieves a paginated administrative payment list.
    *
+   * Only payment identifiers are returned because the admin UI retrieves
+   * each payment's details through the dedicated detail endpoint.
+   *
    * @param query Pagination and filter options.
-   * @returns Payments and pagination metadata.
+   * @returns Payment identifiers and pagination metadata.
    */
-  async getAdminPayments(query: AdminPaymentsQueryDto) {
+  async getAdminPayments(query: AdminPaymentsQueryDto): Promise<{
+    items: Array<{ id: number }>;
+    meta: {
+      page: number;
+      limit: number;
+      total: number;
+      totalPages: number;
+    };
+  }> {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const search = query.search?.trim();
@@ -319,10 +358,12 @@ export class PaymentsService {
       });
     }
 
-    const [items, total] = await queryBuilder.getManyAndCount();
+    const [payments, total] = await queryBuilder.getManyAndCount();
 
     return {
-      items,
+      items: payments.map((payment) => ({
+        id: payment.id,
+      })),
       meta: {
         page,
         limit,
@@ -336,17 +377,16 @@ export class PaymentsService {
    * Retrieves one payment with its order and complete transaction history.
    *
    * This endpoint is restricted to administrators with payments.read.
-   * Gateway responses remain available for administrative investigation.
+   * Raw gateway responses and internal actor identifiers are not included.
    *
    * @param paymentId Payment identifier.
-   * @returns Administrative payment details.
+   * @returns Administrative payment details with approved transaction fields.
    * @throws NotFoundException If the payment does not exist.
    */
-  async getAdminPaymentById(paymentId: number): Promise<Payment> {
+  async getAdminPaymentById(paymentId: number): Promise<AdminPaymentResponse> {
     const payment = await this.dataSource
       .getRepository(Payment)
       .createQueryBuilder('payment')
-      .leftJoinAndSelect('payment.order', 'order')
       .leftJoinAndSelect('payment.transactions', 'transaction')
       .where('payment.id = :paymentId', { paymentId })
       .orderBy('transaction.createdAt', 'ASC')
@@ -356,6 +396,34 @@ export class PaymentsService {
       throw new NotFoundException('Payment was not found.');
     }
 
-    return payment;
+    return this.toAdminPaymentResponse(payment);
+  }
+
+  /**
+   * Maps a payment entity to the administrative response allowlist.
+   *
+   * @param payment - Payment entity with transaction history.
+   * @returns Payment data containing only approved administrative fields.
+   */
+  private toAdminPaymentResponse(payment: Payment): AdminPaymentResponse {
+    return {
+      id: payment.id,
+      paymentMethod: payment.paymentMethod,
+      gateway: payment.gateway,
+      status: payment.status,
+      amount: payment.amount,
+      authority: payment.authority,
+      transactionId: payment.transactionId,
+      paidAt: payment.paidAt,
+      createdAt: payment.createdAt,
+      transactions: (payment.transactions ?? []).map((transaction) => ({
+        id: transaction.id,
+        action: transaction.action,
+        status: transaction.status,
+        gatewayReference: transaction.gatewayReference,
+        note: transaction.note,
+        createdAt: transaction.createdAt,
+      })),
+    };
   }
 }

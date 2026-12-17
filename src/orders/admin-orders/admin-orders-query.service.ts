@@ -8,6 +8,10 @@ import { Brackets, Repository, SelectQueryBuilder } from 'typeorm';
 
 import { Order } from '../entities/order.entity';
 import { AdminOrdersQueryDto } from '../dto/admin-orders-query.dto';
+import {
+  AdminOrderResponse,
+  toAdminOrderResponse,
+} from './admin-order-response.mapper';
 
 /**
  * Provides read operations for administrative order management.
@@ -36,10 +40,18 @@ export class AdminOrdersQueryService {
    * name, mobile number, and email address.
    *
    * @param query Pagination, search, and filter parameters.
-   * @returns Orders and pagination metadata.
+   * @returns Explicitly mapped orders and pagination metadata.
    * @throws BadRequestException When the date range is invalid.
    */
-  async findPage(query: AdminOrdersQueryDto) {
+  async findPage(query: AdminOrdersQueryDto): Promise<{
+    items: AdminOrderResponse[];
+    meta: {
+      page: number;
+      limit: number;
+      total: number;
+      totalPages: number;
+    };
+  }> {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 
@@ -61,7 +73,7 @@ export class AdminOrdersQueryService {
 
     this.applyFilters(queryBuilder, query, fromDate, toDate);
 
-    const [items, total] = await queryBuilder
+    const [orders, total] = await queryBuilder
       .orderBy('order.createdAt', 'DESC')
       .addOrderBy('order.id', 'DESC')
       .skip((page - 1) * limit)
@@ -69,7 +81,7 @@ export class AdminOrdersQueryService {
       .getManyAndCount();
 
     return {
-      items,
+      items: orders.map((order) => toAdminOrderResponse(order, false)),
       meta: {
         page,
         limit,
@@ -84,10 +96,10 @@ export class AdminOrdersQueryService {
    * and shipment records including their shipping methods.
    *
    * @param id Order identifier.
-   * @returns The requested order and its administrative relations.
+   * @returns The requested order with explicitly approved fields.
    * @throws NotFoundException When the order does not exist.
    */
-  async findById(id: number): Promise<Order> {
+  async findById(id: number): Promise<AdminOrderResponse> {
     const order = await this.orderRepository.findOne({
       where: { id },
       relations: {
@@ -104,7 +116,7 @@ export class AdminOrdersQueryService {
       throw new NotFoundException('Order was not found.');
     }
 
-    return order;
+    return toAdminOrderResponse(order);
   }
 
   /**

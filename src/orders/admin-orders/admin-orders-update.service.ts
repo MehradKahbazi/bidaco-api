@@ -14,6 +14,10 @@ import { Order } from '../entities/order.entity';
 import { OrderStatus } from '../enums/order-status.enum';
 import { UpdateAdminOrderStatusDto } from '../dto/update-admin-order-status.dto';
 import { OrdersService } from '../orders.service';
+import {
+  AdminOrderResponse,
+  toAdminOrderResponse,
+} from './admin-order-response.mapper';
 
 /**
  * Handles administrative order status transitions and cancellation.
@@ -52,14 +56,14 @@ export class AdminOrdersUpdateService {
    *
    * @param id Order identifier.
    * @param dto Requested target status and optional tracking number.
-   * @returns The updated order with its administrative relations.
+   * @returns The updated order with explicitly approved administrative fields.
    * @throws NotFoundException When the order does not exist.
    * @throws ConflictException When the transition or inventory update is invalid.
    */
   async updateStatus(
     id: number,
     dto: UpdateAdminOrderStatusDto,
-  ): Promise<Order> {
+  ): Promise<AdminOrderResponse> {
     const updatedOrder = await this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(Order);
 
@@ -109,11 +113,11 @@ export class AdminOrdersUpdateService {
    * reservation-release logic is used by customer and admin operations.
    *
    * @param id Order identifier.
-   * @returns The canceled order with its administrative relations.
+   * @returns The canceled order with explicitly approved administrative fields.
    * @throws NotFoundException When the order does not exist.
    * @throws ConflictException When the order cannot be canceled.
    */
-  async cancel(id: number): Promise<Order> {
+  async cancel(id: number): Promise<AdminOrderResponse> {
     await this.ordersService.cancelOrderByAdmin(id);
 
     return this.findUpdatedOrder(id);
@@ -377,10 +381,10 @@ export class AdminOrdersUpdateService {
    * Reloads an updated order with its administrative relations.
    *
    * @param id Order identifier.
-   * @returns The updated order.
+   * @returns The updated order mapped to the administrative response contract.
    * @throws NotFoundException When the order cannot be found.
    */
-  private async findUpdatedOrder(id: number): Promise<Order> {
+  private async findUpdatedOrder(id: number): Promise<AdminOrderResponse> {
     const order = await this.dataSource.getRepository(Order).findOne({
       where: { id },
       relations: {
@@ -397,6 +401,6 @@ export class AdminOrdersUpdateService {
       throw new NotFoundException('Order was not found.');
     }
 
-    return order;
+    return toAdminOrderResponse(order);
   }
 }
