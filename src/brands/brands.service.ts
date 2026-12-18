@@ -11,6 +11,7 @@ import { Product } from '../products/entities/product.entity';
 
 import { CreateBrandDto } from './dto/create-brand.dto';
 import { UpdateBrandDto } from './dto/update-brand.dto';
+import { BrandResponse, toBrandResponse } from './brand-response.mapper';
 
 /**
  * Implements administrative business logic for product brands.
@@ -51,16 +52,17 @@ export class BrandsService {
    * Unlike the public storefront query, this method includes inactive brands
    * so administrators can review and reactivate them.
    *
-   * Results are ordered alphabetically by name, with ID as a stable
-   * secondary ordering key.
+   * @returns Approved brand responses ordered by name.
    */
-  async findAll(): Promise<Brand[]> {
-    return this.brandsRepository.find({
+  async findAll(): Promise<BrandResponse[]> {
+    const brands = await this.brandsRepository.find({
       order: {
         name: 'ASC',
         id: 'ASC',
       },
     });
+
+    return brands.map(toBrandResponse);
   }
 
   /**
@@ -83,6 +85,18 @@ export class BrandsService {
   }
 
   /**
+   * Retrieves one brand as an approved API response.
+   *
+   * @param id - Primary key of the requested brand.
+   * @returns Approved brand response.
+   */
+  async findOneResponse(id: number): Promise<BrandResponse> {
+    const brand = await this.findOne(id);
+
+    return toBrandResponse(brand);
+  }
+
+  /**
    * Creates a new brand.
    *
    * The name and slug are trimmed before persistence. The slug must be
@@ -94,7 +108,7 @@ export class BrandsService {
    * @returns The newly persisted brand.
    * @throws ConflictException If another brand already uses the slug.
    */
-  async create(dto: CreateBrandDto): Promise<Brand> {
+  async create(dto: CreateBrandDto): Promise<BrandResponse> {
     const slug = dto.slug.trim();
 
     await this.assertUniqueSlug(slug);
@@ -108,7 +122,9 @@ export class BrandsService {
     });
 
     try {
-      return await this.brandsRepository.save(brand);
+      const saved = await this.brandsRepository.save(brand);
+
+      return toBrandResponse(saved);
     } catch (error) {
       this.handleBrandSlugConflict(error);
     }
@@ -129,7 +145,7 @@ export class BrandsService {
    * @throws NotFoundException If the brand does not exist.
    * @throws ConflictException If the requested slug belongs to another brand.
    */
-  async update(id: number, dto: UpdateBrandDto): Promise<Brand> {
+  async update(id: number, dto: UpdateBrandDto): Promise<BrandResponse> {
     const brand = await this.findOne(id);
 
     if (dto.slug !== undefined) {
@@ -158,7 +174,9 @@ export class BrandsService {
     }
 
     try {
-      return await this.brandsRepository.save(brand);
+      const saved = await this.brandsRepository.save(brand);
+
+      return toBrandResponse(saved);
     } catch (error) {
       this.handleBrandSlugConflict(error);
     }

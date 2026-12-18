@@ -60,7 +60,7 @@ export class BrandsController {
   @Get(':id')
   @Permissions('brands.read')
   findOne(@Param('id', ParseIntPipe, PositiveIdPipe) id: number) {
-    return this.brandsService.findOne(id);
+    return this.brandsService.findOneResponse(id);
   }
 
   /**
