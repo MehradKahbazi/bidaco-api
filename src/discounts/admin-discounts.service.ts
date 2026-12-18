@@ -16,6 +16,7 @@ import { CreateCouponDto } from './dto/create-coupon.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
 import { AdminCouponsQueryDto } from './dto/admin-coupons-query.dto';
 import { CouponApplicability } from './enums/coupon-applicability.enum';
+import { CouponResponse, toCouponResponse } from './coupon-response.mapper';
 
 /**
  * Provides administrative coupon management operations.
@@ -71,7 +72,7 @@ export class AdminDiscountsService {
     const [data, total] = await queryBuilder.getManyAndCount();
 
     return {
-      data,
+      data: data.map(toCouponResponse),
       meta: {
         page,
         limit,
@@ -85,10 +86,10 @@ export class AdminDiscountsService {
    * Returns one coupon with its product and category assignments.
    *
    * @param id - Coupon identifier.
-   * @returns The requested coupon.
+   * @returns The requested coupon with approved response fields.
    * @throws NotFoundException When the coupon does not exist.
    */
-  async findById(id: number): Promise<Coupon> {
+  async findById(id: number): Promise<CouponResponse> {
     const coupon = await this.dataSource.getRepository(Coupon).findOne({
       where: { id },
       relations: {
@@ -105,7 +106,7 @@ export class AdminDiscountsService {
       throw new NotFoundException(`Coupon with ID ${id} was not found.`);
     }
 
-    return coupon;
+    return toCouponResponse(coupon);
   }
 
   /**
@@ -115,7 +116,7 @@ export class AdminDiscountsService {
    * @returns The created coupon with its assignments.
    * @throws BadRequestException When a referenced product or category is invalid.
    */
-  async create(dto: CreateCouponDto): Promise<Coupon> {
+  async create(dto: CreateCouponDto): Promise<CouponResponse> {
     this.validateCouponDates(dto.startsAt, dto.expiresAt);
     this.validateCouponValue(dto.type, dto.value);
 
@@ -164,7 +165,7 @@ export class AdminDiscountsService {
    * @throws NotFoundException When the coupon does not exist.
    * @throws BadRequestException When supplied values or assignments are invalid.
    */
-  async update(id: number, dto: UpdateCouponDto): Promise<Coupon> {
+  async update(id: number, dto: UpdateCouponDto): Promise<CouponResponse> {
     return this.dataSource.transaction(async (manager) => {
       const couponRepository = manager.getRepository(Coupon);
 
@@ -373,13 +374,13 @@ export class AdminDiscountsService {
    *
    * @param manager - Active transaction entity manager.
    * @param id - Coupon identifier.
-   * @returns Coupon and its product/category assignments.
+   * @returns Coupon response containing only approved fields.
    * @throws NotFoundException When the coupon cannot be found.
    */
   private async findByIdWithManager(
     manager: import('typeorm').EntityManager,
     id: number,
-  ): Promise<Coupon> {
+  ): Promise<CouponResponse> {
     const coupon = await manager.getRepository(Coupon).findOne({
       where: { id },
       relations: {
@@ -396,7 +397,7 @@ export class AdminDiscountsService {
       throw new NotFoundException(`Coupon with ID ${id} was not found.`);
     }
 
-    return coupon;
+    return toCouponResponse(coupon);
   }
 
   /**
