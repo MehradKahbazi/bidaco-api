@@ -21,6 +21,7 @@ import { Media } from './entities/media.entity';
 import { AdminMediaQueryDto } from './dto/admin-media-query.dto';
 import { randomUUID } from 'node:crypto';
 import { BulkOrderRequestPaymentEvidence } from '../bulk-order-requests/entities/bulk-order-request-payment-evidence.entity';
+import { MediaResponse, toMediaResponse } from './media-response.mapper';
 
 /**
  * Handles administrative media-library operations.
@@ -66,12 +67,12 @@ export class MediaService {
   ) {}
 
   /**
-   * Returns a paginated list of public media records.
+   * Returns a paginated list of approved public media records.
    *
    * Private payment receipts are intentionally excluded from the media library.
    *
-   * @param query Validated page and page-size options.
-   * @returns Public media records and pagination metadata.
+   * @param query - Validated page and page-size options.
+   * @returns Approved media records and pagination metadata.
    */
   async findPage(query: AdminMediaQueryDto) {
     const [items, total] = await this.mediaRepository
@@ -86,7 +87,7 @@ export class MediaService {
       .getManyAndCount();
 
     return {
-      items,
+      items: items.map(toMediaResponse),
       meta: {
         page: query.page,
         limit: query.limit,
@@ -101,11 +102,11 @@ export class MediaService {
    *
    * Private receipt records are not accessible through the media library.
    *
-   * @param id Media identifier.
-   * @returns The requested public media record.
+   * @param id - Media identifier.
+   * @returns Approved media response.
    * @throws NotFoundException When the media does not exist or is private.
    */
-  async findOne(id: number): Promise<Media> {
+  async findOne(id: number): Promise<MediaResponse> {
     const media = await this.mediaRepository.findOne({
       where: { id },
     });
@@ -114,7 +115,7 @@ export class MediaService {
       throw new NotFoundException(`Media with ID ${id} was not found.`);
     }
 
-    return media;
+    return toMediaResponse(media);
   }
 
   /**
@@ -151,11 +152,11 @@ export class MediaService {
   }
 
   /**
-   * Validates an image buffer and persists it as a media record.
+   * Validates an image buffer and persists it as a public media record.
    *
-   * @param buffer Uploaded image contents.
-   * @param declaredMimeType MIME type reported by the upload client.
-   * @returns The persisted media record.
+   * @param buffer - Uploaded image contents.
+   * @param declaredMimeType - MIME type reported by the upload client.
+   * @returns Approved media response.
    *
    * @throws BadRequestException When the image is empty, unsupported,
    * or its actual file signature does not match the declared MIME type.
@@ -167,7 +168,7 @@ export class MediaService {
   async createFromBuffer(
     buffer: Buffer,
     declaredMimeType: string,
-  ): Promise<Media> {
+  ): Promise<MediaResponse> {
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
       throw new BadRequestException('The uploaded image is empty.');
     }
@@ -211,7 +212,9 @@ export class MediaService {
         height: null,
       });
 
-      return await this.mediaRepository.save(media);
+      const savedMedia = await this.mediaRepository.save(media);
+
+      return toMediaResponse(savedMedia);
     } catch (error: unknown) {
       this.removeUploadedFile(filename);
       throw error;
