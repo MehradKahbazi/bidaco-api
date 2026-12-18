@@ -4,6 +4,7 @@ import { Repository, SelectQueryBuilder } from 'typeorm';
 
 import { AdminInventoryStocksQueryDto } from './dto/admin-inventory-stocks-query.dto';
 import { InventoryStock } from './entities/inventory-stock.entity';
+import { toInventoryStockResponse } from './inventory-response.mapper';
 
 /**
  * Provides read-only administrative queries for current inventory balances.
@@ -57,16 +58,7 @@ export class InventoryStocksService {
       .getManyAndCount();
 
     return {
-      items: stocks.map((stock) => ({
-        id: stock.id,
-        quantity: stock.quantity,
-        reservedQuantity: stock.reservedQuantity,
-        availableQuantity: stock.quantity - stock.reservedQuantity,
-        createdAt: stock.createdAt,
-        updatedAt: stock.updatedAt,
-        variant: stock.variant,
-        warehouse: stock.warehouse,
-      })),
+      items: stocks.map(toInventoryStockResponse),
       summary: {
         totalQuantity: Number(summary?.totalQuantity ?? 0),
         reservedQuantity: Number(summary?.reservedQuantity ?? 0),

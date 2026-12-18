@@ -11,6 +11,7 @@ import { InventoryMovement } from './entities/inventory-movement.entity';
 import { InventoryStock } from './entities/inventory-stock.entity';
 import { Warehouse } from './entities/warehouse.entity';
 import { InventoryMovementType } from './enums/inventory-movement-type.enum';
+import { toInventoryMovementResponse } from './inventory-response.mapper';
 
 /**
  * Handles manual inventory adjustments.
@@ -179,7 +180,7 @@ export class InventoryAdjustmentsService {
           reservedQuantity: savedStock.reservedQuantity,
           availableQuantity: savedStock.quantity - savedStock.reservedQuantity,
         },
-        movement: savedMovement,
+        movement: toInventoryMovementResponse(savedMovement),
       };
     });
   }

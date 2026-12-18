@@ -9,6 +9,10 @@ import {
 import { InventoryMovement } from './entities/inventory-movement.entity';
 import { InventoryStock } from './entities/inventory-stock.entity';
 import { InventoryMovementType } from './enums/inventory-movement-type.enum';
+import {
+  toInventoryVariantResponse,
+  toInventoryWarehouseResponse,
+} from './inventory-response.mapper';
 
 interface ReconciliationMovement {
   id: number;
@@ -89,9 +93,16 @@ export class InventoryReconciliationService {
     const items = filteredRecords
       .slice((page - 1) * limit, page * limit)
       .map(({ movements, ...record }) => {
+        // Movement history is used internally for reconciliation only.
         void movements;
-        return record;
+
+        return {
+          ...record,
+          variant: toInventoryVariantResponse(record.variant),
+          warehouse: toInventoryWarehouseResponse(record.warehouse),
+        };
       });
+
     return {
       items,
       summary: this.buildSummary(records),

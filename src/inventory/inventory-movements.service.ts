@@ -4,6 +4,7 @@ import { Repository, SelectQueryBuilder } from 'typeorm';
 
 import { AdminInventoryMovementsQueryDto } from './dto/admin-inventory-movements-query.dto';
 import { InventoryMovement } from './entities/inventory-movement.entity';
+import { toInventoryMovementResponse } from './inventory-response.mapper';
 
 /**
  * Provides read-only administrative queries for inventory movement history.
@@ -53,7 +54,7 @@ export class InventoryMovementsService {
       .getManyAndCount();
 
     return {
-      items,
+      items: items.map(toInventoryMovementResponse),
       meta: {
         page,
         limit,
