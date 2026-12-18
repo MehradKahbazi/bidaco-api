@@ -12,6 +12,10 @@ import { OrderShipment } from './entities/order-shipment.entity';
 import { ShippingMethod } from './entities/shipping-method.entity';
 import { CreateShippingMethodDto } from './dto/create-shipping-method.dto';
 import { UpdateShippingMethodDto } from './dto/update-shipping-method.dto';
+import {
+  ShippingMethodResponse,
+  toShippingMethodResponse,
+} from './shipping-method-response.mapper';
 
 /**
  * Handles administrative shipping method management.
@@ -35,22 +39,24 @@ export class AdminShippingMethodsService {
   /**
    * Retrieves all shipping methods, including inactive methods.
    *
-   * @returns Shipping methods ordered by identifier.
+   * @returns Approved shipping method response records.
    */
-  async findAll(): Promise<ShippingMethod[]> {
-    return this.shippingMethodRepository.find({
+  async findAll(): Promise<ShippingMethodResponse[]> {
+    const methods = await this.shippingMethodRepository.find({
       order: { id: 'ASC' },
     });
+
+    return methods.map(toShippingMethodResponse);
   }
 
   /**
    * Retrieves one shipping method by identifier.
    *
    * @param id - Shipping method identifier.
-   * @returns The requested shipping method.
+   * @returns Approved shipping method response.
    * @throws NotFoundException When the method does not exist.
    */
-  async findOne(id: number): Promise<ShippingMethod> {
+  async findOne(id: number): Promise<ShippingMethodResponse> {
     const method = await this.shippingMethodRepository.findOne({
       where: { id },
     });
@@ -59,23 +65,25 @@ export class AdminShippingMethodsService {
       throw new NotFoundException('Shipping method was not found.');
     }
 
-    return method;
+    return toShippingMethodResponse(method);
   }
 
   /**
    * Creates a new shipping method.
    *
    * @param dto - Shipping method creation data.
-   * @returns The created shipping method.
+   * @returns Approved shipping method response.
    */
-  async create(dto: CreateShippingMethodDto): Promise<ShippingMethod> {
+  async create(dto: CreateShippingMethodDto): Promise<ShippingMethodResponse> {
     const method = this.shippingMethodRepository.create({
       name: dto.name.trim(),
       price: dto.price,
       active: dto.active ?? true,
     });
 
-    return this.shippingMethodRepository.save(method);
+    const savedMethod = await this.shippingMethodRepository.save(method);
+
+    return toShippingMethodResponse(savedMethod);
   }
 
   /**
@@ -83,14 +91,20 @@ export class AdminShippingMethodsService {
    *
    * @param id - Shipping method identifier.
    * @param dto - Fields to update.
-   * @returns The updated shipping method.
+   * @returns Approved shipping method response.
    * @throws NotFoundException When the method does not exist.
    */
   async update(
     id: number,
     dto: UpdateShippingMethodDto,
-  ): Promise<ShippingMethod> {
-    const method = await this.findOne(id);
+  ): Promise<ShippingMethodResponse> {
+    const method = await this.shippingMethodRepository.findOne({
+      where: { id },
+    });
+
+    if (!method) {
+      throw new NotFoundException('Shipping method was not found.');
+    }
 
     if (dto.name !== undefined) {
       method.name = dto.name.trim();
@@ -104,7 +118,9 @@ export class AdminShippingMethodsService {
       method.active = dto.active;
     }
 
-    return this.shippingMethodRepository.save(method);
+    const savedMethod = await this.shippingMethodRepository.save(method);
+
+    return toShippingMethodResponse(savedMethod);
   }
 
   /**

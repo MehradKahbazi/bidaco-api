@@ -12,6 +12,10 @@ import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
 import { InventoryMovement } from './entities/inventory-movement.entity';
 import { InventoryStock } from './entities/inventory-stock.entity';
 import { Warehouse } from './entities/warehouse.entity';
+import {
+  toWarehouseResponse,
+  WarehouseResponse,
+} from './warehouse-response.mapper';
 
 /**
  * Implements the business logic for administrative warehouse management.
@@ -30,22 +34,28 @@ export class WarehousesService {
 
   /**
    * Retrieves all non-deleted warehouses, including inactive warehouses.
+   *
+   * @returns Approved warehouse response records.
    */
-  async findAll(): Promise<Warehouse[]> {
-    return this.warehouseRepository.find({
+  async findAll(): Promise<WarehouseResponse[]> {
+    const warehouses = await this.warehouseRepository.find({
       order: {
         name: 'ASC',
         id: 'ASC',
       },
     });
+
+    return warehouses.map(toWarehouseResponse);
   }
 
   /**
    * Retrieves one non-deleted warehouse.
    *
+   * @param id - Warehouse identifier.
+   * @returns Approved warehouse response.
    * @throws NotFoundException When the warehouse does not exist.
    */
-  async findOne(id: number): Promise<Warehouse> {
+  async findOne(id: number): Promise<WarehouseResponse> {
     const warehouse = await this.warehouseRepository.findOne({
       where: { id },
     });
@@ -54,7 +64,7 @@ export class WarehousesService {
       throw new NotFoundException('Warehouse not found.');
     }
 
-    return warehouse;
+    return toWarehouseResponse(warehouse);
   }
 
   /**
@@ -62,8 +72,11 @@ export class WarehousesService {
    *
    * The database unique constraint is the final protection against concurrent
    * requests attempting to create the same normalized warehouse code.
+   *
+   * @param dto - Warehouse creation payload.
+   * @returns Approved warehouse response.
    */
-  async create(dto: CreateWarehouseDto): Promise<Warehouse> {
+  async create(dto: CreateWarehouseDto): Promise<WarehouseResponse> {
     const code = this.normalizeCode(dto.code);
 
     try {
@@ -78,7 +91,9 @@ export class WarehousesService {
           active: dto.active ?? true,
         });
 
-        return repository.save(warehouse);
+        const savedWarehouse = await repository.save(warehouse);
+
+        return toWarehouseResponse(savedWarehouse);
       });
     } catch (error) {
       this.rethrowDuplicateCode(error);
@@ -90,8 +105,15 @@ export class WarehousesService {
    *
    * The same warehouse row is locked by inventory operations before they
    * modify stock, preventing an activation-state change during stock updates.
+   *
+   * @param id - Warehouse identifier.
+   * @param dto - Partial warehouse update payload.
+   * @returns Approved warehouse response.
    */
-  async update(id: number, dto: UpdateWarehouseDto): Promise<Warehouse> {
+  async update(
+    id: number,
+    dto: UpdateWarehouseDto,
+  ): Promise<WarehouseResponse> {
     try {
       return await this.transactionService.run(async (manager) => {
         const repository = manager.getRepository(Warehouse);
@@ -124,7 +146,9 @@ export class WarehousesService {
           warehouse.active = dto.active;
         }
 
-        return repository.save(warehouse);
+        const savedWarehouse = await repository.save(warehouse);
+
+        return toWarehouseResponse(savedWarehouse);
       });
     } catch (error) {
       this.rethrowDuplicateCode(error);
