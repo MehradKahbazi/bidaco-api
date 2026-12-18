@@ -8,6 +8,7 @@ import { AdminProductsQueryDto } from './dto/admin-products-query.dto';
 import { AdminProductsCreateService } from './admin-products/admin-products-create.service';
 import { AdminProductsQueryService } from './admin-products/admin-products-query.service';
 import { AdminProductsUpdateService } from './admin-products/admin-products-update.service';
+import { toAdminProductResponse } from './admin-product-response.mapper';
 
 /**
  * Coordinates administrative product operations.
@@ -28,11 +29,13 @@ export class AdminProductsService {
   /**
    * Creates a product with its variants and related data.
    *
-   * @param dto Product creation payload.
-   * @returns The created product.
+   * @param dto - Product creation payload.
+   * @returns Approved administrative product response.
    */
-  create(dto: CreateProductDto): Promise<Product> {
-    return this.createService.create(dto);
+  async create(dto: CreateProductDto) {
+    const product = await this.createService.create(dto);
+
+    return toAdminProductResponse(product);
   }
 
   /**
@@ -46,24 +49,26 @@ export class AdminProductsService {
   }
 
   /**
-   * Returns a product with its administrative relations.
+   * Returns a product with its approved administrative relations.
    *
-   * @param id Product identifier.
-   * @returns The requested product.
+   * @param id - Product identifier.
+   * @returns Approved administrative product response.
    */
-  findById(id: number): Promise<Product> {
+  findById(id: number) {
     return this.queryService.findById(id);
   }
 
   /**
    * Updates a product and its supplied nested data.
    *
-   * @param id Product identifier.
-   * @param dto Partial product update payload.
-   * @returns The updated product.
+   * @param id - Product identifier.
+   * @param dto - Partial product update payload.
+   * @returns Approved administrative product response.
    */
-  update(id: number, dto: UpdateProductDto): Promise<Product> {
-    return this.updateService.update(id, dto);
+  async update(id: number, dto: UpdateProductDto) {
+    const product = await this.updateService.update(id, dto);
+
+    return toAdminProductResponse(product);
   }
 
   /**

@@ -5,6 +5,7 @@ import { Brackets, Repository, SelectQueryBuilder } from 'typeorm';
 import { Product } from '../entities/product.entity';
 import { ProductVariant } from '../entities/product-variant.entity';
 import { AdminProductsQueryDto } from '../dto/admin-products-query.dto';
+import { toAdminProductResponse } from '../admin-product-response.mapper';
 
 /**
  * Provides read operations for the admin product management API.
@@ -77,7 +78,7 @@ export class AdminProductsQueryService {
       .getManyAndCount();
 
     return {
-      items,
+      items: items.map(toAdminProductResponse),
       meta: {
         page,
         limit,
@@ -88,16 +89,17 @@ export class AdminProductsQueryService {
   }
 
   /**
-   * Finds a product by its identifier with detailed administrative relations.
+   * Finds a product by its identifier with the relations required by the
+   * administrative product form.
    *
-   * The returned data includes variant price history and inventory movements,
-   * which are useful when inspecting a product in the admin panel.
+   * Inventory movements and price history are intentionally not loaded
+   * because they are not required by this endpoint.
    *
-   * @param id Product identifier.
-   * @returns The product and its related administrative records.
+   * @param id - Product identifier.
+   * @returns Approved administrative product response.
    * @throws NotFoundException When the product does not exist or is deleted.
    */
-  async findById(id: number): Promise<Product> {
+  async findById(id: number) {
     const product = await this.productRepository.findOne({
       where: { id },
       relations: {
@@ -113,8 +115,6 @@ export class AdminProductsQueryService {
           stocks: {
             warehouse: true,
           },
-          movements: true,
-          priceHistory: true,
         },
         media: {
           media: true,
@@ -122,17 +122,12 @@ export class AdminProductsQueryService {
         specifications: {
           attribute: true,
           attributeValue: true,
-          attributeValues: {
-            attribute: true,
-          },
+          attributeValues: true,
         },
       },
       order: {
         variants: {
           sortOrder: 'ASC',
-          priceHistory: {
-            createdAt: 'DESC',
-          },
         },
         media: {
           sortOrder: 'ASC',
@@ -144,7 +139,7 @@ export class AdminProductsQueryService {
       throw new NotFoundException('Product was not found.');
     }
 
-    return product;
+    return toAdminProductResponse(product);
   }
 
   /**
