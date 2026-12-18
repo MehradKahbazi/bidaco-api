@@ -10,6 +10,7 @@ import { ProductRelation } from './entities/product-relation.entity';
 import { ProductStatus } from './enums/product-status.enum';
 import { CreateProductRelationDto } from './dto/create-product-relation.dto';
 import { UpdateProductRelationDto } from './dto/update-product-relation.dto';
+import { toAdminProductRelationResponse } from './admin-product-relation-response.mapper';
 
 /**
  * Manages directed relationships between products in the admin API.
@@ -71,21 +72,7 @@ export class AdminProductRelationsService {
 
       return {
         productId,
-        items: relations.map((relation) => ({
-          id: relation.id,
-          type: relation.type,
-          sortOrder: relation.sortOrder,
-          relatedProduct: relation.relatedProduct
-            ? {
-                id: relation.relatedProduct.id,
-                name: relation.relatedProduct.name,
-                slug: relation.relatedProduct.slug,
-                status: relation.relatedProduct.status,
-              }
-            : null,
-          createdAt: relation.createdAt,
-          updatedAt: relation.updatedAt,
-        })),
+        items: relations.map(toAdminProductRelationResponse),
       };
     });
   }
@@ -96,28 +83,20 @@ export class AdminProductRelationsService {
    * The target must be an active, non-deleted product. Self-relations
    * and duplicate active relationships are rejected.
    *
-   * If an identical relationship was previously soft-deleted, that
-   * record is recovered instead of inserting a duplicate row. This is
-   * necessary because the existing unique index does not include
-   * the deleted_at column.
-   *
-   * @param productId Source product identifier.
-   * @param dto Relationship creation payload.
-   * @returns The created or recovered relationship.
+   * @param productId - Source product identifier.
+   * @param dto - Relationship creation payload.
+   * @returns Approved administrative relationship response.
    * @throws NotFoundException When either product does not exist.
    * @throws ConflictException When the target is the source product,
    * the target is inactive, or the relationship already exists.
    */
-  async create(
-    productId: number,
-    dto: CreateProductRelationDto,
-  ): Promise<ProductRelation> {
+  async create(productId: number, dto: CreateProductRelationDto) {
     if (productId === dto.relatedProductId) {
       throw new ConflictException('A product cannot be related to itself.');
     }
 
     try {
-      return await this.dataSource.transaction(async (manager) => {
+      const relation = await this.dataSource.transaction(async (manager) => {
         const productRepository = manager.getRepository(Product);
         const relationRepository = manager.getRepository(ProductRelation);
 
@@ -164,19 +143,23 @@ export class AdminProductRelationsService {
           await relationRepository.recover(existingRelation);
 
           existingRelation.sortOrder = dto.sortOrder ?? 0;
+          existingRelation.product = sourceProduct;
+          existingRelation.relatedProduct = targetProduct;
 
           return relationRepository.save(existingRelation);
         }
 
-        const relation = relationRepository.create({
+        const newRelation = relationRepository.create({
           product: sourceProduct,
           relatedProduct: targetProduct,
           type: dto.type,
           sortOrder: dto.sortOrder ?? 0,
         });
 
-        return relationRepository.save(relation);
+        return relationRepository.save(newRelation);
       });
+
+      return toAdminProductRelationResponse(relation);
     } catch (error) {
       this.handleDuplicateKeyError(error);
       throw error;
@@ -187,28 +170,25 @@ export class AdminProductRelationsService {
    * Updates the type or display order of an outgoing relationship.
    *
    * The relationship is resolved by both its identifier and source
-   * product identifier to prevent modifying a relationship belonging
-   * to another product.
+   * product identifier to prevent modifying another product's relationship.
    *
-   * @param productId Source product identifier.
-   * @param relationId Relationship identifier.
-   * @param dto Partial relationship update payload.
-   * @returns The updated relationship.
+   * @param productId - Source product identifier.
+   * @param relationId - Relationship identifier.
+   * @param dto - Partial relationship update payload.
+   * @returns Approved administrative relationship response.
    * @throws NotFoundException When the relationship does not exist
    * or does not belong to the specified source product.
-   * @throws ConflictException When the updated relationship would
-   * duplicate another relationship.
    */
   async update(
     productId: number,
     relationId: number,
     dto: UpdateProductRelationDto,
-  ): Promise<ProductRelation> {
+  ) {
     try {
-      return await this.dataSource.transaction(async (manager) => {
+      const relation = await this.dataSource.transaction(async (manager) => {
         const relationRepository = manager.getRepository(ProductRelation);
 
-        const relation = await relationRepository.findOne({
+        const existingRelation = await relationRepository.findOne({
           where: {
             id: relationId,
             product: { id: productId },
@@ -219,22 +199,24 @@ export class AdminProductRelationsService {
           },
         });
 
-        if (!relation) {
+        if (!existingRelation) {
           throw new NotFoundException(
             `Product relationship with ID ${relationId} was not found.`,
           );
         }
 
         if (dto.type !== undefined) {
-          relation.type = dto.type;
+          existingRelation.type = dto.type;
         }
 
         if (dto.sortOrder !== undefined) {
-          relation.sortOrder = dto.sortOrder;
+          existingRelation.sortOrder = dto.sortOrder;
         }
 
-        return relationRepository.save(relation);
+        return relationRepository.save(existingRelation);
       });
+
+      return toAdminProductRelationResponse(relation);
     } catch (error) {
       this.handleDuplicateKeyError(error);
       throw error;
