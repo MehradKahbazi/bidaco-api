@@ -978,16 +978,18 @@ export class AdminProductsUpdateService {
    * Existing Media records are preserved. Only their ProductMedia
    * associations are removed or recreated.
    *
-   * The method validates media IDs and the primary-media constraint before
-   * replacing the current associations.
+   * Private media records, including payment receipts, cannot be attached
+   * to products or exposed through public product responses.
+   *
+   * All media records are validated before existing associations are deleted.
    *
    * @param manager Transaction-scoped entity manager.
    * @param product Target product.
    * @param items New media associations.
    * @returns Resolves when the product-media associations have been replaced.
    * @throws NotFoundException When a referenced media record does not exist.
-   * @throws BadRequestException When duplicate media IDs or multiple primary
-   * media items are supplied.
+   * @throws BadRequestException When duplicate media IDs, multiple primary
+   * media items, or private media records are supplied.
    */
   private async replaceMedia(
     manager: EntityManager,
@@ -1016,6 +1018,12 @@ export class AdminProductsUpdateService {
     if (mediaRecords.length !== mediaIds.length) {
       throw new NotFoundException(
         'One or more selected media records could not be found.',
+      );
+    }
+
+    if (mediaRecords.some((media) => media.path.startsWith('private/'))) {
+      throw new BadRequestException(
+        'Private media records cannot be attached to products.',
       );
     }
 

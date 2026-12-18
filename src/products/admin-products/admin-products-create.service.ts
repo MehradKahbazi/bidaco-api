@@ -633,14 +633,19 @@ export class AdminProductsCreateService {
   }
 
   /**
-   * Associates existing Media records with the product.
+   * Associates existing public Media records with the product.
    *
    * At most one media item may be marked as primary. If the payload does not
    * specify a primary item, the first item becomes the primary media.
    *
+   * Private media records, including payment receipts, cannot be attached
+   * to products or exposed through public product responses.
+   *
    * @param manager Transaction-scoped entity manager.
    * @param product Persisted product.
    * @param dto Product creation data.
+   * @throws NotFoundException When a referenced media record does not exist.
+   * @throws BadRequestException When private media is selected.
    */
   private async createMedia(
     manager: EntityManager,
@@ -672,8 +677,13 @@ export class AdminProductsCreateService {
       );
     }
 
-    const mediaById = new Map(mediaRecords.map((media) => [media.id, media]));
+    if (mediaRecords.some((media) => media.path.startsWith('private/'))) {
+      throw new BadRequestException(
+        'Private media records cannot be attached to products.',
+      );
+    }
 
+    const mediaById = new Map(mediaRecords.map((media) => [media.id, media]));
     const repository = manager.getRepository(ProductMedia);
 
     await repository.save(
