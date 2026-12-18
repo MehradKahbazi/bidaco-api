@@ -62,7 +62,7 @@ export class AttributesController {
   @Get(':id')
   @Permissions('attributes.read')
   findOne(@Param('id', PositiveIdPipe) id: number) {
-    return this.attributesService.findOne(id);
+    return this.attributesService.findOneResponse(id);
   }
 
   /**

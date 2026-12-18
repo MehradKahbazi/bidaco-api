@@ -19,6 +19,12 @@ import { UpdateAttributeDto } from './dto/update-attribute.dto';
 import { CreateAttributeValueDto } from './dto/create-attribute-value.dto';
 import { UpdateAttributeValueDto } from './dto/update-attribute-value.dto';
 import { AttributeScope } from './enums/attribute-scope.enum';
+import {
+  AttributeResponse,
+  AttributeValueResponse,
+  toAttributeResponse,
+  toAttributeValueResponse,
+} from './attribute-response.mapper';
 
 /**
  * Implements administrative business logic for catalog attributes and values.
@@ -68,10 +74,10 @@ export class AttributesService {
    *
    * Both attributes and values are ordered by sortOrder and then ID.
    *
-   * @returns All non-deleted attributes and their non-deleted values.
+   * @returns Approved attribute response records.
    */
-  async findAll(): Promise<Attribute[]> {
-    return this.attributesRepository.find({
+  async findAll(): Promise<AttributeResponse[]> {
+    const attributes = await this.attributesRepository.find({
       relations: {
         values: true,
       },
@@ -84,6 +90,8 @@ export class AttributesService {
         },
       },
     });
+
+    return attributes.map(toAttributeResponse);
   }
 
   /**
@@ -115,14 +123,26 @@ export class AttributesService {
   }
 
   /**
+   * Retrieves one attribute with its selectable values as an approved API response.
+   *
+   * @param id - Attribute primary key.
+   * @returns Approved attribute response.
+   */
+  async findOneResponse(id: number): Promise<AttributeResponse> {
+    const attribute = await this.findOne(id);
+
+    return toAttributeResponse(attribute);
+  }
+
+  /**
    * Creates a new attribute definition.
    *
    * @param dto - Validated attribute creation payload.
-   * @returns The persisted attribute.
+   * @returns Approved attribute response.
    * @throws ConflictException If the slug is already used.
    * @throws BadRequestException If the type and scope combination is invalid.
    */
-  async create(dto: CreateAttributeDto): Promise<Attribute> {
+  async create(dto: CreateAttributeDto): Promise<AttributeResponse> {
     const name = dto.name.trim();
     const slug = dto.slug.trim();
 
@@ -143,7 +163,9 @@ export class AttributesService {
     });
 
     try {
-      return await this.attributesRepository.save(attribute);
+      const savedAttribute = await this.attributesRepository.save(attribute);
+
+      return toAttributeResponse(savedAttribute);
     } catch (error) {
       this.handleDuplicateEntry(error, 'ویژگی دیگری با این شناسه وجود دارد.');
     }
@@ -157,9 +179,12 @@ export class AttributesService {
    *
    * @param id - Attribute primary key.
    * @param dto - Fields to update.
-   * @returns The updated attribute.
+   * @returns Approved updated attribute response.
    */
-  async update(id: number, dto: UpdateAttributeDto): Promise<Attribute> {
+  async update(
+    id: number,
+    dto: UpdateAttributeDto,
+  ): Promise<AttributeResponse> {
     const attribute = await this.findOne(id);
 
     const nextType = dto.type ?? attribute.type;
@@ -261,7 +286,9 @@ export class AttributesService {
     }
 
     try {
-      return await this.attributesRepository.save(attribute);
+      const savedAttribute = await this.attributesRepository.save(attribute);
+
+      return toAttributeResponse(savedAttribute);
     } catch (error) {
       this.handleDuplicateEntry(error, 'ویژگی دیگری با این شناسه وجود دارد.');
     }
@@ -314,12 +341,12 @@ export class AttributesService {
    *
    * @param attributeId - Parent attribute ID.
    * @param dto - Value creation payload.
-   * @returns The persisted attribute value.
+   * @returns Approved attribute value response.
    */
   async createValue(
     attributeId: number,
     dto: CreateAttributeValueDto,
-  ): Promise<AttributeValue> {
+  ): Promise<AttributeValueResponse> {
     const attribute = await this.findOne(attributeId);
 
     if (!attribute.active) {
@@ -343,7 +370,9 @@ export class AttributesService {
     });
 
     try {
-      return await this.valuesRepository.save(value);
+      const savedValue = await this.valuesRepository.save(value);
+
+      return toAttributeValueResponse(savedValue);
     } catch (error) {
       this.handleDuplicateEntry(
         error,
@@ -360,13 +389,13 @@ export class AttributesService {
    * @param attributeId - Parent attribute ID.
    * @param valueId - Value primary key.
    * @param dto - Fields to update.
-   * @returns The updated attribute value.
+   * @returns Approved updated attribute value response.
    */
   async updateValue(
     attributeId: number,
     valueId: number,
     dto: UpdateAttributeValueDto,
-  ): Promise<AttributeValue> {
+  ): Promise<AttributeValueResponse> {
     await this.findOne(attributeId);
 
     const value = await this.valuesRepository.findOne({
@@ -407,7 +436,9 @@ export class AttributesService {
     }
 
     try {
-      return await this.valuesRepository.save(value);
+      const savedValue = await this.valuesRepository.save(value);
+
+      return toAttributeValueResponse(savedValue);
     } catch (error) {
       this.handleDuplicateEntry(
         error,
