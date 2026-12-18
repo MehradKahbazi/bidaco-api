@@ -505,6 +505,7 @@ export class ProductsService {
    * @param includeDescription Whether to include detailed product information.
    * @returns A plain object suitable for public API responses.
    */
+
   private mapProduct(product: Product, includeDescription = false) {
     /**
      * Select active variants and sort them by price.
@@ -553,25 +554,25 @@ export class ProductsService {
     }, 0);
 
     /**
-     * Sort product media by primary-image status and display order.
+     * Sort public product media and exclude private files.
      */
-    const mediaItems = [...(product.media ?? [])].sort((a, b) => {
-      if (a.isPrimary !== b.isPrimary) {
-        return a.isPrimary ? -1 : 1;
-      }
+    const mediaItems = [...(product.media ?? [])]
+      .filter((item) => item.media && !item.media.path.startsWith('private/'))
+      .sort((a, b) => {
+        if (a.isPrimary !== b.isPrimary) {
+          return a.isPrimary ? -1 : 1;
+        }
 
-      return a.sortOrder - b.sortOrder;
-    });
+        return a.sortOrder - b.sortOrder;
+      });
 
-    const images = mediaItems
-      .filter((item) => item.media)
-      .map((item) => ({
-        id: item.media.id,
-        path: item.media.path,
-        alt: item.alt,
-        isPrimary: item.isPrimary,
-        sortOrder: item.sortOrder,
-      }));
+    const images = mediaItems.map((item) => ({
+      id: item.media.id,
+      path: item.media.path,
+      alt: item.alt,
+      isPrimary: item.isPrimary,
+      sortOrder: item.sortOrder,
+    }));
 
     /**
      * Include brand information only when the brand is active.
@@ -613,10 +614,6 @@ export class ProductsService {
         0,
       );
 
-      /**
-       * Variant.attributeValues contains VariantAttributeValue records.
-       * Each record points to its AttributeValue through attributeValue.
-       */
       const attributes = (variant.attributeValues ?? [])
         .filter((item) => item.attributeValue?.attribute)
         .map((item) => {
@@ -653,12 +650,6 @@ export class ProductsService {
 
     /**
      * Map product-level specifications.
-     *
-     * Supports:
-     * - TEXT and BOOLEAN through specification.value
-     * - NUMBER through specification.numericValue
-     * - SELECT and COLOR through specification.attributeValue
-     * - MULTI_SELECT through specification.attributeValues
      */
     const specifications = (product.specifications ?? [])
       .filter((specification) => specification.attribute)
@@ -697,7 +688,8 @@ export class ProductsService {
     /**
      * Map outgoing product relationships.
      *
-     * Related products are returned only when they are active.
+     * Related products and their media are filtered independently
+     * to prevent private files from being exposed through nested responses.
      */
     const relatedProducts = (product.relations ?? [])
       .filter(
@@ -714,7 +706,9 @@ export class ProductsService {
         const relatedSelectedVariant = relatedVariants[0] ?? null;
 
         const relatedMedia = [...(relatedProduct.media ?? [])]
-          .filter((item) => item.media)
+          .filter(
+            (item) => item.media && !item.media.path.startsWith('private/'),
+          )
           .sort((a, b) => {
             if (a.isPrimary !== b.isPrimary) {
               return a.isPrimary ? -1 : 1;
